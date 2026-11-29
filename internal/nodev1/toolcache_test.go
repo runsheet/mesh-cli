@@ -15,12 +15,12 @@ import (
 
 // TestTerraformCLIConfigDisablesCheckpointAndSetsPluginCache proves
 // leaseCacheMounts' Terraform wiring (toolcache.go): the generated CLI
-// config points plugin_cache_dir at the node's one shared cache,
-// disables Terraform's checkpoint phone-home and lets the cache serve
-// a provider the lease's own dependency lock file does not yet name;
-// the env it returns points TF_CLI_CONFIG_FILE at that file and backs
-// disable_checkpoint up with CHECKPOINT_DISABLE for a terraform binary
-// that reads the environment before it reads the config.
+// config points plugin_cache_dir at the lease's tenant's own cache
+// dir, disables Terraform's checkpoint phone-home and lets the cache
+// serve a provider the lease's own dependency lock file does not yet
+// name; the env it returns points TF_CLI_CONFIG_FILE at that file and
+// backs disable_checkpoint up with CHECKPOINT_DISABLE for a terraform
+// binary that reads the environment before it reads the config.
 func TestTerraformCLIConfigDisablesCheckpointAndSetsPluginCache(t *testing.T) {
 	root := t.TempDir()
 	rt := &Runtime{WorkRoot: root, Logf: t.Logf}
@@ -28,8 +28,13 @@ func TestTerraformCLIConfigDisablesCheckpointAndSetsPluginCache(t *testing.T) {
 
 	_, env := rt.leaseCacheMounts(b, rt.leaseDir("lease-1"))
 
-	cacheDir := rt.terraformCacheDir()
-	configPath := rt.terraformCLIConfigPath()
+	tc := NewTenantCache(root, CacheConfig{})
+	dirs, err := tc.Dirs("acme")
+	if err != nil {
+		t.Fatalf("Dirs(acme): %v", err)
+	}
+	cacheDir := dirs.Terraform
+	configPath := terraformCLIConfigPath(cacheDir)
 	data, err := os.ReadFile(configPath)
 	if err != nil {
 		t.Fatalf("terraform cli config %s: %v", configPath, err)
@@ -64,35 +69,58 @@ func TestTerraformCLIConfigDisablesCheckpointAndSetsPluginCache(t *testing.T) {
 
 // TestLeaseToolCacheMountsCountsHitsAndMisses proves
 // leaseToolCacheMounts' own hit/miss bookkeeping (Status's ToolCache):
-// the first lease to open against the shared Terraform cache, empty so
-// far, is a miss; a later lease opening once something is already in
-// it is a hit.
+// the first lease of a tenant to open against that tenant's Terraform
+// cache, empty so far, is a miss; a later lease of the SAME tenant
+// opening once something is already in it is a hit. A different
+// tenant's lease, even once the first tenant's cache is warm, is still
+// a miss: its own cache dir is empty, proving the per-tenant isolation
+// this item's fix exists for (no mount or env of one tenant's lease
+// ever names another tenant's cache dir).
 func TestLeaseToolCacheMountsCountsHitsAndMisses(t *testing.T) {
 	root := t.TempDir()
 	rt := &Runtime{WorkRoot: root, Logf: t.Logf}
+	tc := NewTenantCache(root, CacheConfig{})
 
-	rt.leaseToolCacheMounts(&meshapi.Brief{Tenant: "acme", LeaseID: "lease-1"})
+	acme, err := tc.Dirs("acme")
+	if err != nil {
+		t.Fatalf("Dirs(acme): %v", err)
+	}
+
+	rt.leaseToolCacheMounts(&meshapi.Brief{Tenant: "acme", LeaseID: "lease-1"}, acme.Terraform)
 	st := rt.toolCacheStatus()
 	if st.Misses != 1 || st.Hits != 0 {
 		t.Fatalf("after the first (cold) lease: hits=%d misses=%d, want hits=0 misses=1", st.Hits, st.Misses)
 	}
 
 	// simulate the first lease's terraform init downloading a provider
-	// into the shared cache
-	if err := os.WriteFile(rt.terraformCacheDir()+"/provider.zip", []byte("x"), 0o600); err != nil {
+	// into its tenant's own shared cache (what promoteLeaseCache would
+	// have landed there once the lease ended)
+	if err := os.WriteFile(filepath.Join(acme.Terraform, "provider.zip"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("seeding the cache: %v", err)
 	}
 
-	rt.leaseToolCacheMounts(&meshapi.Brief{Tenant: "globex", LeaseID: "lease-2"})
+	rt.leaseToolCacheMounts(&meshapi.Brief{Tenant: "acme", LeaseID: "lease-2"}, acme.Terraform)
 	st = rt.toolCacheStatus()
 	if st.Misses != 1 || st.Hits != 1 {
-		t.Fatalf("after the second (warm) lease: hits=%d misses=%d, want hits=1 misses=1", st.Hits, st.Misses)
+		t.Fatalf("after the second (warm, same tenant) lease: hits=%d misses=%d, want hits=1 misses=1", st.Hits, st.Misses)
+	}
+
+	// tenant globex's lease never sees acme's warm cache: its own cache
+	// dir is still empty, so it is a miss, not a hit.
+	globex, err := tc.Dirs("globex")
+	if err != nil {
+		t.Fatalf("Dirs(globex): %v", err)
+	}
+	rt.leaseToolCacheMounts(&meshapi.Brief{Tenant: "globex", LeaseID: "lease-3"}, globex.Terraform)
+	st = rt.toolCacheStatus()
+	if st.Misses != 2 || st.Hits != 1 {
+		t.Fatalf("after a different tenant's (cold) lease: hits=%d misses=%d, want hits=1 misses=2", st.Hits, st.Misses)
 	}
 }
 
 // TestToolCacheStatusReportsByteSize proves toolCacheStatus' byte size
-// is the shared Terraform cache's own size on disk, growing as leases
-// fill it.
+// is every tenant's own Terraform cache dir's size on disk, combined,
+// growing as leases fill them.
 func TestToolCacheStatusReportsByteSize(t *testing.T) {
 	root := t.TempDir()
 	rt := &Runtime{WorkRoot: root, Logf: t.Logf}
@@ -101,9 +129,14 @@ func TestToolCacheStatusReportsByteSize(t *testing.T) {
 		t.Fatalf("an empty cache reports %d bytes, want 0", st.Bytes)
 	}
 
-	rt.leaseToolCacheMounts(&meshapi.Brief{Tenant: "acme", LeaseID: "lease-1"})
+	tc := NewTenantCache(root, CacheConfig{})
+	dirs, err := tc.Dirs("acme")
+	if err != nil {
+		t.Fatalf("Dirs(acme): %v", err)
+	}
+	rt.leaseToolCacheMounts(&meshapi.Brief{Tenant: "acme", LeaseID: "lease-1"}, dirs.Terraform)
 	payload := []byte(strings.Repeat("x", 4096))
-	if err := os.WriteFile(rt.terraformCacheDir()+"/provider.zip", payload, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dirs.Terraform, "provider.zip"), payload, 0o600); err != nil {
 		t.Fatalf("seeding the cache: %v", err)
 	}
 
@@ -146,16 +179,23 @@ func TestWriteTerraformCLIConfigConcurrentLeasesDoNotRace(t *testing.T) {
 }
 
 // TestStatusReportsTheTerraformToolCache proves what `mesh node status`
-// reads (Status's JSON, written by writeV1Status, and DrainLines): once a
-// lease's pod has opened against the shared Terraform cache and filled
-// it, both carry the cache's byte size and its hit/miss count.
+// reads (Status's JSON, written by writeV1Status, and DrainLines): once
+// a tenant's lease has opened against its own Terraform cache and
+// filled it, both carry the cache's combined byte size and its
+// hit/miss count.
 func TestStatusReportsTheTerraformToolCache(t *testing.T) {
-	rt := &Runtime{WorkRoot: t.TempDir(), Logf: t.Logf}
-	rt.leaseToolCacheMounts(&meshapi.Brief{Tenant: "acme", LeaseID: "lease-1"})
-	if err := os.WriteFile(filepath.Join(rt.terraformCacheDir(), "provider.zip"), make([]byte, 2048), 0o600); err != nil {
+	root := t.TempDir()
+	rt := &Runtime{WorkRoot: root, Logf: t.Logf}
+	tc := NewTenantCache(root, CacheConfig{})
+	dirs, err := tc.Dirs("acme")
+	if err != nil {
+		t.Fatalf("Dirs(acme): %v", err)
+	}
+	rt.leaseToolCacheMounts(&meshapi.Brief{Tenant: "acme", LeaseID: "lease-1"}, dirs.Terraform)
+	if err := os.WriteFile(filepath.Join(dirs.Terraform, "provider.zip"), make([]byte, 2048), 0o600); err != nil {
 		t.Fatalf("seeding the cache: %v", err)
 	}
-	rt.leaseToolCacheMounts(&meshapi.Brief{Tenant: "globex", LeaseID: "lease-2"})
+	rt.leaseToolCacheMounts(&meshapi.Brief{Tenant: "acme", LeaseID: "lease-2"}, dirs.Terraform)
 
 	st := rt.Status()
 	data, err := json.Marshal(st)

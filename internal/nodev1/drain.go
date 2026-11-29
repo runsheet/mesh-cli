@@ -75,19 +75,20 @@ type Status struct {
 	Waiting  []WaitingStatus `json:"waiting,omitempty"`
 	Reserves []ReserveStatus `json:"reserves,omitempty"`
 	Usage    []KindUsage     `json:"usage,omitempty"`
-	// ToolCache is the node's one shared Terraform plugin cache
-	// (toolcache.go): its current byte size and this node's lifetime
-	// hit/miss count, never scoped to a lease or tenant since every
-	// lease's pod shares the one cache dir.
+	// ToolCache is the node's Terraform plugin cache (toolcache.go):
+	// Bytes is every tenant's own cache dir combined, each one scoped
+	// to its tenant alone (never a lease's pod sharing another
+	// tenant's), and Hits/Misses are this node's lifetime count across
+	// every tenant's leases.
 	ToolCache ToolCacheStatus `json:"tool_cache"`
 	At        time.Time       `json:"at"`
 }
 
-// ToolCacheStatus is the node's shared Terraform plugin cache, for
-// Status: Bytes its current size on disk, Hits and Misses this node's
-// own lifetime count of leases whose pod opened against an already
-// warm cache (Hits) or an empty one (Misses) (toolcache.go's
-// leaseToolCacheMounts).
+// ToolCacheStatus is the node's Terraform plugin cache, for Status:
+// Bytes the combined current size on disk of every tenant's own cache
+// dir, Hits and Misses this node's own lifetime count of leases whose
+// pod opened against its tenant's already warm cache (Hits) or an
+// empty one (Misses) (toolcache.go's leaseToolCacheMounts).
 type ToolCacheStatus struct {
 	Bytes  int64 `json:"bytes"`
 	Hits   int   `json:"hits"`

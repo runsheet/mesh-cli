@@ -236,10 +236,11 @@ type Runtime struct {
 	// looks (15 s) and reconciles (a minute).
 	SupervisorMode supervisor.Mode
 	// TenantCache, set, is the node's per-tenant GOMODCACHE/npm/pnpm
-	// cache (cache.go, goal a-v1-lease-starts-from-a-warm-cache item 1):
-	// a lease's pod gets its tenant's as a read-only overlay, this
-	// lease's own writes landing in its own upper dir, never another
-	// lease's (cachemount.go, item 2). Nil defaults to
+	// and Terraform plugin cache (cache.go, goal
+	// a-v1-lease-starts-from-a-warm-cache item 1): a lease's pod gets
+	// its tenant's as a read-only overlay, this lease's own writes
+	// landing in its own upper dir, never another lease's or another
+	// tenant's (cachemount.go, item 2; toolcache.go). Nil defaults to
 	// NewTenantCache(WorkRoot, CacheConfig{}) at first use.
 	TenantCache *TenantCache
 	// BuildCache is the node's one Go build cache (GOCACHE), mounted
@@ -248,13 +249,6 @@ type Runtime struct {
 	// WorkRoot/build-cache (cachemount.go's buildCacheDir), pinned there
 	// by Run before the build-cache watcher starts.
 	BuildCache string
-	// ToolCache is the node's one Terraform plugin cache (toolcache.go),
-	// the same precedent as BuildCache: a downloaded provider is
-	// identical whichever tenant's lease downloaded it, so it too is one
-	// plain read-write mount shared by every tenant's every lease,
-	// never scoped or trimmed per tenant; "" defaults to
-	// WorkRoot/tool-cache/terraform.
-	ToolCache string
 	// CacheMountProbe, set, replaces probeCacheMountOnce's own check of
 	// whether the runtime's `--mount type=overlay` is refused
 	// (*sandbox.CacheMountUnsupportedError, cachemount.go) — for tests.
@@ -442,9 +436,9 @@ type Runtime struct {
 	cacheMountOff    bool
 	// toolCacheHits and toolCacheMisses are leaseToolCacheMounts' own
 	// lifetime count (toolcache.go, Status's ToolCache): a lease whose
-	// pod opens against an already warm Terraform plugin cache bumps
-	// toolCacheHits, one opening against an empty or not-yet-made cache
-	// bumps toolCacheMisses.
+	// pod opens against its tenant's already warm Terraform plugin
+	// cache bumps toolCacheHits, one opening against an empty or
+	// not-yet-made cache bumps toolCacheMisses.
 	toolCacheHits   int
 	toolCacheMisses int
 	// drained closes when the node drains, waking a take or a wait for a
