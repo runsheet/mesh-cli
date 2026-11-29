@@ -284,6 +284,11 @@ runs, and finish or hand back.`,
 				logger.Printf("status: %v", err)
 			}
 		}
+		rt.OnTrailerStripped = func(n int) {
+			if err := state.NoteTrailerStripped(time.Now(), n); err != nil {
+				logger.Printf("trailer count: %v", err)
+			}
+		}
 		defer onDrainSignal(func() {
 			stateMu.Lock()
 			wait := takeV1DrainWait(state)
