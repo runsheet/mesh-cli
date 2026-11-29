@@ -64,3 +64,35 @@ func TestDependencyFetchRefusalLeavesOrdinaryFailuresUnclassified(t *testing.T) 
 		t.Fatalf("ClassifyDependencyFetchRefusal(ordinary failure) = (%q, %q), want (\"\", \"\")", class, reason)
 	}
 }
+
+// A known host's name alone — with no refusal words anywhere in
+// output, as an ordinary successful fetch's own log line names it too
+// — is never enough on its own: the function's doc comment requires
+// the host and fetchRefusalWords together, never one without the
+// other. This output would wrongly classify as infrastructure if the
+// fetchRefusalWords gate were dropped and the function matched on the
+// host name alone.
+func TestDependencyFetchRefusalNeedsWordsNotJustHost(t *testing.T) {
+	output := "go: downloading github.com/pkg/errors v0.9.1\n" +
+		"go: found github.com/pkg/errors in proxy.golang.org\n"
+	class, reason := ClassifyDependencyFetchRefusal(output)
+	if class != "" || reason != "" {
+		t.Fatalf("ClassifyDependencyFetchRefusal(host name alone) = (%q, %q), want (\"\", \"\")", class, reason)
+	}
+}
+
+// Refusal words alone — with no dependency-fetch host named anywhere
+// in output — name nothing to blame: the function's doc comment rules
+// this out as much as a host name alone. This output would wrongly
+// classify as infrastructure if the dependencyFetchHosts loop were
+// dropped and the function matched on fetchRefusalWords alone.
+func TestDependencyFetchRefusalNeedsHostNotJustWords(t *testing.T) {
+	output := "--- FAIL: TestFetchSecret (0.01s)\n" +
+		"    secret_test.go:9: fetch /internal/secret: 403 Forbidden\n" +
+		"FAIL\n" +
+		"FAIL\texample.com/widgets\t0.004s\n"
+	class, reason := ClassifyDependencyFetchRefusal(output)
+	if class != "" || reason != "" {
+		t.Fatalf("ClassifyDependencyFetchRefusal(refusal words alone) = (%q, %q), want (\"\", \"\")", class, reason)
+	}
+}
