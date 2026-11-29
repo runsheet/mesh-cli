@@ -45,10 +45,11 @@ func TestSandboxLimitsFromNodeYAML(t *testing.T) {
 		doc                string
 		cpus, memory, pids string
 		svcCPUs, svcMem    string
+		svcPids            string
 	}{
-		{"slug: n\n", "2", "6g", "4096", "2", "4g"},
-		{"slug: n\nsandbox:\n  mode: on\n", "2", "6g", "4096", "2", "4g"},
-		{"slug: n\nsandbox:\n  cpus: 3.5\n  memory: 8g\n  pids: 2048\n  services_cpus: 1\n  services_memory: 2g\n", "3.5", "8g", "2048", "1", "2g"},
+		{"slug: n\n", "2", "6g", "4096", "2", "4g", "8192"},
+		{"slug: n\nsandbox:\n  mode: on\n", "2", "6g", "4096", "2", "4g", "8192"},
+		{"slug: n\nsandbox:\n  cpus: 3.5\n  memory: 8g\n  pids: 2048\n  services_cpus: 1\n  services_memory: 2g\n  services_pids: 1024\n", "3.5", "8g", "2048", "1", "2g", "1024"},
 	} {
 		s := sandboxOf(t, tc.doc).Settings("v1.2.3")
 		args := sandbox.AgentRunArgs(sandbox.Pod{Name: "p"}, sandbox.AgentSpec{Name: "a", Image: s.Image, Limits: s.Limits})
@@ -61,6 +62,9 @@ func TestSandboxLimitsFromNodeYAML(t *testing.T) {
 		svc := sandbox.LimitArgs(s.ServicesLimits)
 		if flagValue(svc, "--cpus") != tc.svcCPUs || flagValue(svc, "--cgroup-conf") != "memory.high="+bytesOf(t, tc.svcMem) {
 			t.Errorf("%q: services budget = %v", tc.doc, svc)
+		}
+		if flagValue(svc, "--pids-limit") != tc.svcPids {
+			t.Errorf("%q: services budget pids = %v, want %s", tc.doc, flagValue(svc, "--pids-limit"), tc.svcPids)
 		}
 		if s.Image != "ghcr.io/runsheet/mesh-node:v1.2.3" {
 			t.Errorf("image = %s", s.Image)
