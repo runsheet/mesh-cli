@@ -1,12 +1,14 @@
 package nodev1
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"projectmesh.io/mesh-cli/internal/meshapi"
 )
@@ -140,5 +142,31 @@ func TestWriteTerraformCLIConfigConcurrentLeasesDoNotRace(t *testing.T) {
 	}
 	if _, err := os.ReadFile(configPath); err != nil {
 		t.Fatalf("reading %s after concurrent writers: %v", configPath, err)
+	}
+}
+
+// TestStatusReportsTheTerraformToolCache proves what `mesh node status`
+// reads (Status's JSON, written by writeV1Status, and DrainLines): once a
+// lease's pod has opened against the shared Terraform cache and filled
+// it, both carry the cache's byte size and its hit/miss count.
+func TestStatusReportsTheTerraformToolCache(t *testing.T) {
+	rt := &Runtime{WorkRoot: t.TempDir(), Logf: t.Logf}
+	rt.leaseToolCacheMounts(&meshapi.Brief{Tenant: "acme", LeaseID: "lease-1"})
+	if err := os.WriteFile(filepath.Join(rt.terraformCacheDir(), "provider.zip"), make([]byte, 2048), 0o600); err != nil {
+		t.Fatalf("seeding the cache: %v", err)
+	}
+	rt.leaseToolCacheMounts(&meshapi.Brief{Tenant: "globex", LeaseID: "lease-2"})
+
+	st := rt.Status()
+	data, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal status: %v", err)
+	}
+	if want := `"tool_cache":{"bytes":2048,"hits":1,"misses":1}`; !strings.Contains(string(data), want) {
+		t.Fatalf("status JSON %s lacks %s", data, want)
+	}
+	lines := strings.Join(st.DrainLines(time.Now()), "\n")
+	if want := "Terraform tool cache: 2.0 KiB, 1 hit(s), 1 miss(es)."; !strings.Contains(lines, want) {
+		t.Fatalf("status lines\n%s\nlack %q", lines, want)
 	}
 }
