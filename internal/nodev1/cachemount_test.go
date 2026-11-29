@@ -93,7 +93,7 @@ func TestPodMountsScopeCacheByTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Dirs(globex): %v", err)
 	}
-	if dirsA.GoMod == dirsB.GoMod || dirsA.Npm == dirsB.Npm || dirsA.Pnpm == dirsB.Pnpm {
+	if dirsA.GoMod == dirsB.GoMod || dirsA.Npm == dirsB.Npm || dirsA.Pnpm == dirsB.Pnpm || dirsA.Terraform == dirsB.Terraform {
 		t.Fatalf("tenants share a cache lower dir: %+v vs %+v", dirsA, dirsB)
 	}
 
@@ -113,6 +113,25 @@ func TestPodMountsScopeCacheByTenant(t *testing.T) {
 		t.Fatalf("overlay mount target %s != source %s", gomodA.Target, gomodA.Source)
 	}
 
+	// The Terraform plugin cache gets the same per-tenant overlay the
+	// gomod cache gets above, not GOCACHE's plain shared mount: a cache
+	// entry is addressed only by provider namespace/type/version/platform
+	// (a public, guessable path, not a content hash), so one tenant's
+	// lease must never be able to plant an entry another tenant's lease
+	// would later trust.
+	terraformA := overlayMountNamed(t, mountsA, dirsA.Terraform)
+	terraformB := overlayMountNamed(t, mountsB, dirsB.Terraform)
+
+	if terraformA.Source == terraformB.Source {
+		t.Fatalf("tenants' terraform overlay lower dirs are the same: %s", terraformA.Source)
+	}
+	if terraformA.Upper == terraformB.Upper || terraformA.Work == terraformB.Work {
+		t.Fatalf("tenants' terraform overlay upper/work dirs collide: %+v vs %+v", terraformA, terraformB)
+	}
+	if terraformA.Target != terraformA.Source {
+		t.Fatalf("terraform overlay mount target %s != source %s", terraformA.Target, terraformA.Source)
+	}
+
 	segmentA := cacheSegment("acme")
 	rendered := renderedMounts(lpB, wsB)
 	if strings.Contains(rendered, segmentA) {
@@ -120,6 +139,9 @@ func TestPodMountsScopeCacheByTenant(t *testing.T) {
 	}
 	if strings.Contains(rendered, dirsA.GoMod) {
 		t.Fatalf("tenant globex's pod spec names tenant acme's gomod dir %q:\n%s", dirsA.GoMod, rendered)
+	}
+	if strings.Contains(rendered, dirsA.Terraform) {
+		t.Fatalf("tenant globex's pod spec names tenant acme's terraform dir %q:\n%s", dirsA.Terraform, rendered)
 	}
 }
 
