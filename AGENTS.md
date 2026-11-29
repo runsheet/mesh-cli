@@ -92,6 +92,23 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
   tests". `Normalise` carries all of it into run_suite's answer and the
   signed record's blob. A suite's command must honour
   `MESH_SUITE_TESTS`, or say `retries: 0`.
+  A step whose own output names a module proxy, a package registry or
+  a tool registry refusing its fetch — `proxy.golang.org`,
+  `sum.golang.org`, `registry.npmjs.org`, `registry.terraform.io`,
+  `releases.hashicorp.com` or `checkpoint-api.hashicorp.com` named
+  alongside the refusal's own words (`Forbidden`, `Unauthorized`, a
+  401/403/407, or the relay's own "egress refused") — is never the
+  change under test: `validate.ClassifyDependencyFetchRefusal`
+  (`depfetch.go`) reads a failed step's combined output for it the way
+  `EnvironmentKindOf` reads a credential or an image-pull refusal, and
+  `run.go` sets `Class` to `ClassInfrastructure` and `Reason` to the
+  host it names, unless the supervisor already classified the step
+  (`flaky`, a stop) first. `mesh node status` counts each host a
+  validation's own step named refused this way in the last 24 hours
+  (`nodev1.Status.RefusedHosts`, `noteRefusedFetch`/
+  `refusedHostsLocked` in `drain.go`); a host that stops recurring
+  simply falls off the list the next time `Status` is read, nothing
+  marks the moment it ages out.
 - `internal/latchkey/` + `internal/auth/token.go`: the machine
   credential — Latchkey's device flow, the rotating refresh grant, and
   the `~/.mesh/token` that holds either shape behind one `TokenSource`

@@ -141,6 +141,13 @@ type suiteAnswer struct {
 		TestsFailed int    `json:"tests_failed"`
 		Hung        bool   `json:"hung"`
 		LogEvidence string `json:"log_evidence"`
+		// Class and Reason are the step's own (validate.StepResult,
+		// nodetools.Normalise): Class "infrastructure" with Reason
+		// opening "dependency fetch refused: " is a module, package or
+		// tool fetch the environment refused, read back by
+		// refusedFetchHosts for Status's 24-hour RefusedHosts count.
+		Class  string `json:"class"`
+		Reason string `json:"reason"`
 	} `json:"steps"`
 	Tests []struct {
 		Name       string `json:"name"`
@@ -283,6 +290,10 @@ func (r *Runtime) validateByMachine(ctx context.Context, b *meshapi.Brief, tools
 	}
 	if now != tree {
 		return nil, fmt.Errorf("%w: the checkout holds tree %s at the finish, not the candidate's %s", errTreeMoved, short(now), short(tree))
+	}
+
+	for _, host := range refusedFetchHosts(answers) {
+		r.noteRefusedFetch(host)
 	}
 
 	m := &machineValidation{green: true}
@@ -428,6 +439,28 @@ func schemaOutcome(o string) string {
 		return "timeout"
 	}
 	return o
+}
+
+// depFetchRefusalPrefix is how a step's own Reason names the host its
+// dependency fetch was refused for (validate.ClassifyDependencyFetchRefusal's
+// own wording); refusedFetchHosts reads it back, never for any other
+// purpose.
+const depFetchRefusalPrefix = "dependency fetch refused: "
+
+// refusedFetchHosts are the hosts answers' own steps named a
+// dependency fetch refused for (validate.ClassifyDependencyFetchRefusal,
+// run through run_suite's Normalise unchanged), one entry per step that
+// named one, for Runtime.noteRefusedFetch to count toward Status.
+func refusedFetchHosts(answers []suiteAnswer) []string {
+	var hosts []string
+	for _, a := range answers {
+		for _, st := range a.Steps {
+			if st.Class == validate.ClassInfrastructure && strings.HasPrefix(st.Reason, depFetchRefusalPrefix) {
+				hosts = append(hosts, strings.TrimPrefix(st.Reason, depFetchRefusalPrefix))
+			}
+		}
+	}
+	return hosts
 }
 
 // machineTriage is a red's triage as the node reads run_suite's

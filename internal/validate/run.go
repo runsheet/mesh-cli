@@ -791,6 +791,11 @@ func Run(ctx context.Context, steps []Step, runner Runner, opts Options) ([]Step
 				sr.Tail = failureTail(combined)
 				if !out.stopped {
 					sr.EnvironmentKind = EnvironmentKindOf(sr, out.runErr)
+					if sr.Class == "" {
+						if class, reason := ClassifyDependencyFetchRefusal(combined); class != "" {
+							sr.Class, sr.Reason = class, reason
+						}
+					}
 				}
 			} else {
 				sr.Output = headTail(combined)

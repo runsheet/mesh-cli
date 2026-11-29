@@ -80,7 +80,74 @@ type Status struct {
 	// hit/miss count, never scoped to a lease or tenant since every
 	// lease's pod shares the one cache dir.
 	ToolCache ToolCacheStatus `json:"tool_cache"`
-	At        time.Time       `json:"at"`
+	// RefusedHosts are the hosts a validation's own dependency fetch
+	// (a Go module, an npm or Terraform provider registry, Terraform's
+	// own checkpoint) named refused in the last 24 hours
+	// (validate.ClassifyDependencyFetchRefusal, validatelease.go's
+	// refusedFetchHosts, Runtime.noteRefusedFetch), each with how many
+	// times. A host that stops recurring simply falls off the list the
+	// next time Status is read (refusedHostsLocked) — nothing marks the
+	// moment it ages out.
+	RefusedHosts []RefusedHostStatus `json:"refused_hosts,omitempty"`
+	At           time.Time           `json:"at"`
+}
+
+// RefusedHostStatus is one host a dependency fetch named refused, and
+// how many times in the last 24 hours.
+type RefusedHostStatus struct {
+	Host  string `json:"host"`
+	Count int    `json:"count"`
+}
+
+// refusedHostEvent is one dependency fetch a validation's own step
+// named refused, and when (Runtime.clock()).
+type refusedHostEvent struct {
+	host string
+	at   time.Time
+}
+
+// refusedHostWindow is how long a refused host is still counted on
+// Status before it ages out.
+const refusedHostWindow = 24 * time.Hour
+
+// noteRefusedFetch records host as refused now (r.clock()), toward
+// Status's RefusedHosts; "" does nothing.
+func (r *Runtime) noteRefusedFetch(host string) {
+	if host == "" {
+		return
+	}
+	now := r.clock()
+	r.mu.Lock()
+	r.refusedHosts = append(r.refusedHosts, refusedHostEvent{host: host, at: now})
+	r.mu.Unlock()
+}
+
+// refusedHostsLocked is Status's RefusedHosts: r.refusedHosts trimmed
+// of anything older than refusedHostWindow (r.clock()), then counted
+// per host and sorted by host name. r.mu must already be held (Status
+// holds it for the whole of its own read).
+func (r *Runtime) refusedHostsLocked() []RefusedHostStatus {
+	now := r.clock()
+	cutoff := now.Add(-refusedHostWindow)
+	kept := r.refusedHosts[:0]
+	counts := map[string]int{}
+	for _, e := range r.refusedHosts {
+		if e.at.Before(cutoff) {
+			continue
+		}
+		kept = append(kept, e)
+		counts[e.host]++
+	}
+	r.refusedHosts = kept
+	if len(counts) == 0 {
+		return nil
+	}
+	out := make([]RefusedHostStatus, 0, len(counts))
+	for host, count := range counts {
+		out = append(out, RefusedHostStatus{Host: host, Count: count})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Host < out[j].Host })
+	return out
 }
 
 // ToolCacheStatus is the node's shared Terraform plugin cache, for
@@ -435,6 +502,7 @@ func (r *Runtime) Status() Status {
 	sort.Slice(s.Leases, func(i, j int) bool { return s.Leases[i].Since.Before(s.Leases[j].Since) })
 	s.Waiting, s.Reserves = r.holding()
 	s.Usage = r.usage.report()
+	s.RefusedHosts = r.refusedHostsLocked()
 	return s
 }
 
@@ -493,6 +561,9 @@ func (s Status) DrainLines(now time.Time) []string {
 	if s.ToolCache.Bytes > 0 || s.ToolCache.Hits > 0 || s.ToolCache.Misses > 0 {
 		out = append(out, fmt.Sprintf("Terraform tool cache: %s, %d hit(s), %d miss(es).",
 			resources.FormatBytes(s.ToolCache.Bytes), s.ToolCache.Hits, s.ToolCache.Misses))
+	}
+	for _, h := range s.RefusedHosts {
+		out = append(out, fmt.Sprintf("Refused dependency fetch: %s, %d time(s) in the last 24h.", h.Host, h.Count))
 	}
 	if len(s.HostHistory) > 0 {
 		out = append(out, hostLine("Host", s.Host))
