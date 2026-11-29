@@ -7,9 +7,10 @@ package nodev1
 // work dirs are this lease's own, under its job directory, so two leases
 // of the same tenant running at once each write without racing the
 // other, and no mount or env of one lease ever names another lease's or
-// another tenant's path. The Go build cache (GOCACHE) is the exception:
-// content-addressed and safe to share, it is one plain read-write mount
-// whose source is the same for every tenant's every lease.
+// another tenant's path. The Go build cache (GOCACHE) and the
+// Terraform plugin cache (toolcache.go) are the exception:
+// content-addressed and safe to share, each is one plain read-write
+// mount whose source is the same for every tenant's every lease.
 
 import (
 	"context"
@@ -69,6 +70,10 @@ func (r *Runtime) leaseCacheMounts(b *meshapi.Brief, leaseDir string) ([]sandbox
 		mounts = append(mounts, sandbox.Mount{Source: buildCache, Target: buildCache})
 		env = append(env, "GOCACHE="+buildCache)
 	}
+
+	toolMounts, toolEnv := r.leaseToolCacheMounts(b)
+	mounts = append(mounts, toolMounts...)
+	env = append(env, toolEnv...)
 
 	return mounts, env
 }

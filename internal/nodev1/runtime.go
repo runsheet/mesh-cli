@@ -248,6 +248,13 @@ type Runtime struct {
 	// WorkRoot/build-cache (cachemount.go's buildCacheDir), pinned there
 	// by Run before the build-cache watcher starts.
 	BuildCache string
+	// ToolCache is the node's one Terraform plugin cache (toolcache.go),
+	// the same precedent as BuildCache: a downloaded provider is
+	// identical whichever tenant's lease downloaded it, so it too is one
+	// plain read-write mount shared by every tenant's every lease,
+	// never scoped or trimmed per tenant; "" defaults to
+	// WorkRoot/tool-cache/terraform.
+	ToolCache string
 	// CacheMountProbe, set, replaces probeCacheMountOnce's own check of
 	// whether the runtime's `--mount type=overlay` is refused
 	// (*sandbox.CacheMountUnsupportedError, cachemount.go) — for tests.
@@ -433,6 +440,13 @@ type Runtime struct {
 	// the-warm-cache-mounts-on-the-nodes-podman).
 	cacheMountProbed bool
 	cacheMountOff    bool
+	// toolCacheHits and toolCacheMisses are leaseToolCacheMounts' own
+	// lifetime count (toolcache.go, Status's ToolCache): a lease whose
+	// pod opens against an already warm Terraform plugin cache bumps
+	// toolCacheHits, one opening against an empty or not-yet-made cache
+	// bumps toolCacheMisses.
+	toolCacheHits   int
+	toolCacheMisses int
 	// drained closes when the node drains, waking a take or a wait for a
 	// slot; drainSince, drainReason and handBackAt are the drain as
 	// `mesh node status` shows it, askedDrain says the operator's drain

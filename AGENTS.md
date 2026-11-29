@@ -287,6 +287,33 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
     account tracking read either harness the same way; see
     `docs/event-format.md` for the event types and fields each side
     carries, and what Codex has no equivalent for.
+  - `internal/nodev1/cachemount.go`: every lease's pod opens onto a
+    warm cache (`leaseCacheMounts`, called from `podsession.go`'s
+    `openLeasePod`, wave 0, not gated behind the actor flag). A
+    tenant's GOMODCACHE, npm cache and pnpm store are each one overlay
+    whose read-only lower is that tenant's own shared cache
+    (`internal/nodev1/cache.go`'s `TenantCache`) and whose upper and
+    work dirs are this lease's own, under its job directory, so two
+    leases of the same tenant running at once never race each other's
+    writes and no mount or env of one lease ever names another
+    lease's or another tenant's path. The Go build cache (GOCACHE,
+    `buildCacheDir`) and the Terraform plugin cache (`toolcache.go`,
+    `terraformCacheDir`) are the exception to that overlay scheme:
+    each holds only bytes that are identical whichever tenant's lease
+    produced them — a Go module's build output is content-addressed,
+    and a downloaded Terraform provider package is the same bytes
+    whichever tenant's lease downloaded it — so each needs no
+    per-tenant isolation and no promotion step, and is instead one
+    plain read-write mount, made once, shared unmodified by every
+    tenant's every lease. `leaseToolCacheMounts` also points the
+    lease at a generated Terraform CLI config (`TF_CLI_CONFIG_FILE`)
+    that sets `plugin_cache_dir` to the shared cache,
+    `disable_checkpoint` and
+    `plugin_cache_may_break_dependency_lock_file`
+    (`CHECKPOINT_DISABLE` backing the checkpoint flag up for a
+    `terraform` binary that reads the environment before its config);
+    `mesh node status` and `nodev1.Status.ToolCache` report the
+    shared cache's byte size and this node's lifetime hit/miss count.
   - `internal/actor`: a lease's own job actor (wave 3) — states
     taken → preparing → running → reporting → releasing → done,
     persisted as `actor.json` in the lease's own job directory;

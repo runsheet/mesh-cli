@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"projectmesh.io/mesh-cli/internal/meshapi"
+	"projectmesh.io/mesh-cli/internal/resources"
 )
 
 // The operator's drain (`mesh node drain` on a v1 node; ADR-044
@@ -74,7 +75,23 @@ type Status struct {
 	Waiting  []WaitingStatus `json:"waiting,omitempty"`
 	Reserves []ReserveStatus `json:"reserves,omitempty"`
 	Usage    []KindUsage     `json:"usage,omitempty"`
-	At       time.Time       `json:"at"`
+	// ToolCache is the node's one shared Terraform plugin cache
+	// (toolcache.go): its current byte size and this node's lifetime
+	// hit/miss count, never scoped to a lease or tenant since every
+	// lease's pod shares the one cache dir.
+	ToolCache ToolCacheStatus `json:"tool_cache"`
+	At        time.Time       `json:"at"`
+}
+
+// ToolCacheStatus is the node's shared Terraform plugin cache, for
+// Status: Bytes its current size on disk, Hits and Misses this node's
+// own lifetime count of leases whose pod opened against an already
+// warm cache (Hits) or an empty one (Misses) (toolcache.go's
+// leaseToolCacheMounts).
+type ToolCacheStatus struct {
+	Bytes  int64 `json:"bytes"`
+	Hits   int   `json:"hits"`
+	Misses int   `json:"misses"`
 }
 
 // WaitingStatus is one ask waiting for the node's room: the lease (and
@@ -377,6 +394,10 @@ func (r *Runtime) handBackAll(why string, cause error) {
 
 // Status is the node as it stands now.
 func (r *Runtime) Status() Status {
+	// read before r.mu: toolCacheStatus walks the cache dir on disk, and
+	// must never hold Status up for anything else locked on r.mu while
+	// it does
+	toolCache := r.toolCacheStatus()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s := Status{
@@ -384,6 +405,7 @@ func (r *Runtime) Status() Status {
 		Draining: r.drain, DrainReason: r.drainReason, DiskGate: r.diskGateReason,
 		Adopting: r.Actors && (!r.adoptScanned || r.adoptPending > 0),
 		Leases:   []LeaseStatus{}, At: time.Now().UTC(),
+		ToolCache: toolCache,
 	}
 	if r.hostRead {
 		s.Host = r.hostReading
@@ -467,6 +489,10 @@ func (s Status) DrainLines(now time.Time) []string {
 	}
 	if s.DiskGate != "" {
 		out = append(out, "Disk: "+s.DiskGate+"; taking no new lease.")
+	}
+	if s.ToolCache.Bytes > 0 || s.ToolCache.Hits > 0 || s.ToolCache.Misses > 0 {
+		out = append(out, fmt.Sprintf("Terraform tool cache: %s, %d hit(s), %d miss(es).",
+			resources.FormatBytes(s.ToolCache.Bytes), s.ToolCache.Hits, s.ToolCache.Misses))
 	}
 	if len(s.HostHistory) > 0 {
 		out = append(out, hostLine("Host", s.Host))
