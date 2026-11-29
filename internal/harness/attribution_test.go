@@ -63,3 +63,25 @@ func TestToolTrimSettingsKeepTheirHooksBesideAttribution(t *testing.T) {
 		t.Fatalf("the job's Settings were changed: %v", job.Settings)
 	}
 }
+
+// Every job kind the node runs today (AllJobKinds) launches Claude Code
+// with attribution off, host and sandbox alike: the table iterates the
+// shared slice itself, not a copy, so a kind added to it later is
+// exercised with no change here, and removing the attribution merge
+// from SessionSettings fails every subtest below.
+func TestEveryJobKindLaunchesWithNoAttribution(t *testing.T) {
+	for _, kind := range AllJobKinds {
+		t.Run(kind, func(t *testing.T) {
+			c := &ClaudeCode{}
+			job := Job{Kind: Kind(kind), Prompt: "hi"}
+			for name, args := range map[string][]string{
+				"host":    c.Args(job),
+				"sandbox": c.SandboxArgs(job, "/home/mesh/mcp.json"),
+			} {
+				t.Run(name, func(t *testing.T) {
+					assertNoAttribution(t, settingsArg(t, args))
+				})
+			}
+		})
+	}
+}

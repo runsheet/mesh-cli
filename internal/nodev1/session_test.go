@@ -2,6 +2,7 @@ package nodev1
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -97,6 +98,48 @@ func TestClaudeSessionErrors(t *testing.T) {
 	c.Binary = filepath.Join(t.TempDir(), "no-claude")
 	if _, err := c.Run(context.Background(), SessionSpec{Workspace: t.TempDir(), Prompt: "x"}); err == nil {
 		t.Fatal("a missing claude was no error")
+	}
+}
+
+// settingsArg is the JSON a v1 session's args pass as --settings; it
+// fails the test when there is none.
+func settingsArg(t *testing.T, args []string) map[string]any {
+	t.Helper()
+	for i, a := range args {
+		if a == "--settings" && i+1 < len(args) {
+			var m map[string]any
+			if err := json.Unmarshal([]byte(args[i+1]), &m); err != nil {
+				t.Fatalf("--settings %q: %v", args[i+1], err)
+			}
+			return m
+		}
+	}
+	t.Fatalf("no --settings in %q", args)
+	return nil
+}
+
+// Every job kind the node runs today (harness.AllJobKinds) builds a
+// ClaudeSession launch with attribution off: Args carries no Kind of
+// its own to branch on, so the same harness.SessionSettings merge that
+// internal/harness's own table (attribution_test.go) pins holds here
+// too, whatever the brief's kind. The table iterates the shared slice
+// itself, not a copy, so a kind added to it later is exercised with no
+// change here, and removing the attribution merge from
+// harness.SessionSettings fails every subtest below.
+func TestEveryJobKindLaunchesWithNoAttribution(t *testing.T) {
+	c := &ClaudeSession{}
+	for _, kind := range harness.AllJobKinds {
+		t.Run(kind, func(t *testing.T) {
+			spec := SessionSpec{Prompt: "do the job (" + kind + ")"}
+			s := settingsArg(t, c.Args(spec))
+			at, ok := s["attribution"].(map[string]any)
+			if !ok {
+				t.Fatalf("no attribution in settings %v", s)
+			}
+			if at["commit"] != "" || at["pr"] != "" || at["sessionUrl"] != false {
+				t.Fatalf("attribution = %v, want commit \"\", pr \"\", sessionUrl false", at)
+			}
+		})
 	}
 }
 
