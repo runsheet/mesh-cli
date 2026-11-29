@@ -404,6 +404,29 @@ func TestServiceTmpfs(t *testing.T) {
 	}
 }
 
+// A service's own pids: in services.yml is its process cap, replacing
+// the node's sandbox.services_pids for that sidecar alone; none is 0,
+// taking the node's; negative is refused.
+func TestServicePids(t *testing.T) {
+	got, err := resolveFile(t, "db:\n  image: postgres:17\n  pids: 2048\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Pids != 2048 {
+		t.Fatalf("pids = %d, want 2048", got[0].Pids)
+	}
+	got, err = resolveFile(t, "cache:\n  image: redis:7\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Pids != 0 {
+		t.Fatalf("pids = %d, want 0 (none declared)", got[0].Pids)
+	}
+	if _, err := resolveFile(t, "db:\n  image: postgres:17\n  pids: -1\n"); err == nil || !strings.Contains(err.Error(), "pids") {
+		t.Fatalf("err %v, want a refusal naming pids", err)
+	}
+}
+
 // A service's tmpfs reaches podman as --tmpfs <path>:rw,size=<n>,mode=1777,
 // a path naming no size taking the node's services_tmpfs (default 4g);
 // none is no flag at all.

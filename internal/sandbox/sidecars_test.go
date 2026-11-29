@@ -16,18 +16,19 @@ func TestContainerPorts(t *testing.T) {
 	}
 }
 
-// The services' budget is split evenly between the sidecars, each with
-// its own pids cap.
+// The services' budget is split evenly between the sidecars' CPUs and
+// memory; its pids cap (the node's sandbox.services_pids) is each
+// sidecar's, not divided.
 func TestSplitLimits(t *testing.T) {
 	for _, tc := range []struct {
 		budget Limits
 		n      int
 		want   Limits
 	}{
-		{Limits{CPUs: 2, Memory: "4g"}, 2, Limits{CPUs: 1, Memory: "2048m", Pids: SidecarPids}},
-		{Limits{CPUs: 2, Memory: "4g"}, 1, Limits{CPUs: 2, Memory: "4096m", Pids: SidecarPids}},
-		{Limits{CPUs: 3, Memory: "1536m"}, 3, Limits{CPUs: 1, Memory: "512m", Pids: SidecarPids}},
-		{Limits{}, 2, Limits{Pids: SidecarPids}},
+		{Limits{CPUs: 2, Memory: "4g", Pids: 8192}, 2, Limits{CPUs: 1, Memory: "2048m", Pids: 8192}},
+		{Limits{CPUs: 2, Memory: "4g", Pids: 8192}, 1, Limits{CPUs: 2, Memory: "4096m", Pids: 8192}},
+		{Limits{CPUs: 3, Memory: "1536m", Pids: 8192}, 3, Limits{CPUs: 1, Memory: "512m", Pids: 8192}},
+		{Limits{Pids: 8192}, 2, Limits{Pids: 8192}},
 	} {
 		if got := SplitLimits(tc.budget, tc.n); got != tc.want {
 			t.Errorf("SplitLimits(%+v, %d) = %+v, want %+v", tc.budget, tc.n, got, tc.want)
@@ -216,6 +217,39 @@ func TestSidecarAndProbeArgs(t *testing.T) {
 	probe := strings.Join(ProbeTCPArgs(pod, "img", 5432), " ")
 	if probe != "run --rm --pod mesh-g-1-ab12cd34-0 --cap-drop all --security-opt no-new-privileges --pull missing --unsetenv-all img bash -c exec 3<>/dev/tcp/127.0.0.1/5432" {
 		t.Fatalf("probe = %s", probe)
+	}
+}
+
+// A sidecar's process cap follows the node's sandbox.services_pids: a
+// service that names no pids: gets it as-is, and one with its own
+// pids: replaces it, for that sidecar alone.
+func TestSidecarPidsFollowsServicesPidsOrItsOwn(t *testing.T) {
+	rt := &Fake{}
+	sb := &Sandbox{Runtime: rt, TempDir: t.TempDir(), Config: Config{Image: "node-image", ServicesLimits: Limits{Pids: 8192}}}
+	sess, err := sb.Open("g/1", "build", GitIdentity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if _, err := sess.Start(context.Background(), []Service{
+		{Name: "cache", Image: "redis:7"},
+		{Name: "db", Image: "postgres:16", Pids: 2048},
+	}, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if len(rt.Sidecars) != 2 {
+		t.Fatalf("sidecars = %v", rt.Sidecars)
+	}
+	byName := map[string]SidecarSpec{}
+	for _, s := range rt.Sidecars {
+		byName[s.Name] = s
+	}
+	pod := Pod{Name: "mesh-g-1"}
+	if got := strings.Join(SidecarRunArgs(pod, byName["cache"]), " "); !strings.Contains(got, "--pids-limit 8192") {
+		t.Fatalf("cache (no pids:) args = %s, want --pids-limit 8192", got)
+	}
+	if got := strings.Join(SidecarRunArgs(pod, byName["db"]), " "); !strings.Contains(got, "--pids-limit 2048") {
+		t.Fatalf("db (pids: 2048) args = %s, want --pids-limit 2048", got)
 	}
 }
 
