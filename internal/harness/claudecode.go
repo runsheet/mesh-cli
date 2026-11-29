@@ -135,6 +135,26 @@ func SessionSettings(settings map[string]any) map[string]any {
 	return out
 }
 
+// AllJobKinds are every job kind the node runs today: five of this
+// package's own six Kind constants — every one but KindThread, whose
+// own concept this list already carries under the v1 kinds' free-form
+// name "goal-chat" (below), and that is assigned to no Job today — and
+// the v1 kinds node.yaml and the platform name only as free-form
+// strings (meshapi.Brief.Kind has no Go enum of its own): build,
+// rebase, deploy, plan, evaluate, review-goal, security-review,
+// research, validate, herald, librarian, and the assistant's own
+// (noderun.go's --assistant-kinds default, "goal-chat" and
+// "assistant"). SessionSettings never branches on kind, so this is the
+// one place every kind name is gathered for a launch test — host and
+// sandbox (ClaudeCode), and the v1 harness (nodev1.ClaudeSession)
+// alike — to prove attribution stays off for every one of them, a kind
+// added here later covered with no change to the test.
+var AllJobKinds = []string{
+	"build", "rebase", "deploy", "plan", "evaluate",
+	"review-goal", "security-review", "research", "validate",
+	"herald", "librarian", "goal-chat", "assistant",
+}
+
 // MCPArgs is the command line for a set of MCP servers: the config
 // inline, and every server's tools allowed (a print-mode session cannot
 // be asked).
