@@ -441,6 +441,14 @@ type Runtime struct {
 	// not-yet-made cache bumps toolCacheMisses.
 	toolCacheHits   int
 	toolCacheMisses int
+	// refusedHosts are the dependency fetches a machine validation's own
+	// steps named refused (validatelease.go's refusedFetchHosts,
+	// noteRefusedFetch), each with when (r.clock()); Status's
+	// RefusedHosts counts them for the last 24 hours alone, trimming
+	// anything older every time it is read (drain.go's
+	// refusedHostsLocked), so a host ages out silently rather than on
+	// its own timer.
+	refusedHosts []refusedHostEvent
 	// drained closes when the node drains, waking a take or a wait for a
 	// slot; drainSince, drainReason and handBackAt are the drain as
 	// `mesh node status` shows it, askedDrain says the operator's drain
