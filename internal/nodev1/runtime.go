@@ -267,6 +267,11 @@ type Runtime struct {
 	// heartbeat, as a lease starts or ends, and as the node drains: the
 	// command leaves it for `mesh node status`.
 	OnStatus func(Status)
+	// OnTrailerStripped, when set, hears how many commits a lease's push
+	// tool stripped a Claude co-author trailer from
+	// (nodetools.Push.OnTrailerStripped): the command counts them for
+	// `mesh node status`.
+	OnTrailerStripped func(n int)
 	// DrainTick is how often a drain with a wait looks whether it is up
 	// (a second when zero).
 	DrainTick      time.Duration

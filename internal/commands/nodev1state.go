@@ -202,7 +202,19 @@ func drainV1IfRunning(state node.RunState, out io.Writer) (bool, error) {
 // start`) running instead, a second line names its pid, so "no Mesh v1
 // node running" is never misread as nothing running at all (adr-044's
 // amendment).
+//
+// A day on which the push tool stripped a Claude co-author trailer from
+// any commit (node.RunState.NoteTrailerStripped) adds a line saying how
+// many, whatever the node's own state.
 func v1StatusLines(s node.RunState, now time.Time) ([]string, bool) {
+	lines, ok := v1NodeLines(s, now)
+	if n := s.TrailersToday(now); n > 0 {
+		lines = append(lines, fmt.Sprintf("Today the push tool removed a Claude co-author trailer from %d commit(s).", n))
+	}
+	return lines, ok
+}
+
+func v1NodeLines(s node.RunState, now time.Time) ([]string, bool) {
 	pid, ok := liveNode(s)
 	if !ok {
 		lines := []string{"This machine: no Mesh v1 node running (mesh node run)."}

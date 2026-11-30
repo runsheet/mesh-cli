@@ -118,6 +118,11 @@ type Push struct {
 	// refused at once, before Grant or Pusher is ever touched. Nil, or
 	// answering false, changes nothing.
 	Tainted func() bool
+	// OnTrailerStripped, set, hears how many commits a call's push to
+	// PushTo had a Claude Co-Authored-By trailer stripped from
+	// (stripClaudeTrailers), for the node's own daily count. Nil skips
+	// the count; it never gates the strip itself.
+	OnTrailerStripped func(n int)
 }
 
 // Tool is push {ref?, from?, lease?}.
@@ -253,6 +258,16 @@ func (p *Push) call(ctx context.Context, args map[string]any) (string, error) {
 	if err := CheckRewrites(gitRunner(ctx), p.Workspace); err != nil {
 		return "", err
 	}
+	var trailerNote string
+	if ref == pushTo && pushTo != "" {
+		if rewritten, n := p.stripClaudeTrailers(ctx, ref, sha); n > 0 {
+			sha = rewritten
+			trailerNote = fmt.Sprintf("removed the Claude co-author trailer from %d commit(s) before pushing", n)
+			if p.OnTrailerStripped != nil {
+				p.OnTrailerStripped(n)
+			}
+		}
+	}
 	start := time.Now()
 	var refused error
 	if p.Pusher != nil {
@@ -312,6 +327,9 @@ func (p *Push) call(ctx context.Context, args map[string]any) (string, error) {
 	answer := map[string]any{"pushed": true, "ref": ref, "sha": sha, "tree": tree}
 	if lease != "" {
 		answer["lease"] = lease
+	}
+	if trailerNote != "" {
+		answer["trailer_removed"] = trailerNote
 	}
 	if recErr != nil {
 		answer["evidence_error"] = recErr.Error()

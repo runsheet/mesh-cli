@@ -48,7 +48,16 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
   `internal/jobresult`'s) serves it, and `push.go`, `handback.go`,
   `progress.go`, `stopsuite.go`, `runsuite.go` and `applyonto.go` are its
   siblings — the node's own tools (`push`, `hand_back`, `progress`,
-  `run_suite`, `apply_onto`) a job session calls directly. A kind whose
+  `run_suite`, `apply_onto`) a job session calls directly. `push` to
+  the job's own `push_to` (never another ref) first strips any
+  `Co-Authored-By: Claude <noreply@anthropic.com>` trailer from the
+  commits not yet on the remote (`trailer.go`), keeping every tree,
+  author, committer and other trailer, so only a rewritten commit's sha
+  and its descendants' change; it fails open (a merge, a new branch, a
+  git error push unchanged), notes `trailer_removed` in its answer only
+  when it rewrote something, and counts the day's strips in
+  `node.trailers` (`RunState.NoteTrailerStripped`) for `mesh node
+  status`. A kind whose
   finish is the tool runs on the brief's `guidance` first, then the
   job's facts, with no built-in per-kind role text: the five
   v0 prompts this bullet once described (`BuildPrompt`, `EvaluatePrompt`,
@@ -385,7 +394,10 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
 - Tests that render the context index or the prompts assert exact rows
   and lines; update them with the change, not around it.
 - A commit's only Co-Authored-By trailer is the paired person the node
-  sets; a session adds none of its own.
+  sets; a session adds none of its own. The node does not trust that it
+  didn't: the push tool strips a Claude trailer from anything it pushes
+  to `push_to` (above), a second layer behind adr-024's commit hook,
+  which a v1 session never runs.
 - **Release path** (adr-002, amendment `node-releases-on-merge`): a
   merge to main touching `cmd/`, `internal/`, `images/node/`, `go.mod`
   or `go.sum` is tagged by `release-on-merge.yml`
