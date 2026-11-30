@@ -253,6 +253,39 @@ func TestSidecarPidsFollowsServicesPidsOrItsOwn(t *testing.T) {
 	}
 }
 
+// A service's ServiceStatus names its own resolved process cap — the
+// node's sandbox.services_pids split between the pod's services, or
+// the service's own pids: override — for a dead service's watch
+// (nodev1's watchServices) to compare its pids.peak against (ADR-007's
+// amendment, a dead service names itself in the lease log and the
+// suite's result).
+func TestServiceStatusNamesItsOwnPidsCap(t *testing.T) {
+	rt := &Fake{}
+	sb := &Sandbox{Runtime: rt, TempDir: t.TempDir(), Config: Config{Image: "node-image", ServicesLimits: Limits{Pids: 8192}}}
+	sess, err := sb.Open("g/1", "build", GitIdentity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	sts, err := sess.Start(context.Background(), []Service{
+		{Name: "cache", Image: "redis:7"},
+		{Name: "db", Image: "postgres:16", Pids: 2048},
+	}, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]ServiceStatus{}
+	for _, st := range sts {
+		byName[st.Name] = st
+	}
+	if got := byName["cache"].PidsCap; got != 8192 {
+		t.Fatalf("cache (no pids:) PidsCap = %d, want 8192 (services_pids)", got)
+	}
+	if got := byName["db"].PidsCap; got != 2048 {
+		t.Fatalf("db (pids: 2048) PidsCap = %d, want 2048 (its own pids:)", got)
+	}
+}
+
 func newFakeSession(t *testing.T, rt *Fake) *Session {
 	t.Helper()
 	sb := &Sandbox{Runtime: rt, TempDir: t.TempDir(), Config: Config{Image: "node-image"}}

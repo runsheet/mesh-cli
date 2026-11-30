@@ -326,6 +326,57 @@ func (r *Runtime) startServices(ctx context.Context, b *meshapi.Brief, p *leaseP
 	return nil
 }
 
+// watchServices reads each of the lease's required services' sidecar
+// containers every podWatchEvery until ctx ends: one found exited is
+// named in the node's log once — its exit code, and "process cap
+// reached" when its pids.peak reached its own cap (ServiceStatus.
+// PidsCap; the Fake runtime's for tests, since the Podman runtime does
+// not read pids.peak today) — and the lease's run_suite run, if any,
+// has every lane still open stopped with the same words (ADR-007's
+// amendment, a dead service names itself in the lease log and the
+// suite's result): the lease itself runs on, unlike watchPod's agent,
+// whose death ends it.
+func (r *Runtime) watchServices(ctx context.Context, leaseID string, lp *leasePod) {
+	var required []sandbox.ServiceStatus
+	for _, st := range lp.statuses {
+		if st.Required {
+			required = append(required, st)
+		}
+	}
+	if len(required) == 0 {
+		return
+	}
+	pod := sandbox.Pod{Name: lp.name}
+	dead := map[string]bool{}
+	t := time.NewTicker(r.podWatchEvery())
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		for _, svc := range required {
+			if dead[svc.Name] {
+				continue
+			}
+			st, err := r.Sandbox.AgentState(ctx, sandbox.SidecarName(pod, svc.Name))
+			if err != nil || st.Running {
+				continue
+			}
+			dead[svc.Name] = true
+			reason := fmt.Sprintf("service %s exited %d", svc.Name, st.Exit.Code)
+			if svc.PidsCap > 0 && st.Exit.PidsPeak >= svc.PidsCap {
+				reason += ": process cap reached"
+			}
+			r.logf("nodev1: lease %s: %s (pod %s)", leaseID, reason, lp.name)
+			if rs := r.runSuiteFor(leaseID); rs != nil {
+				rs.StopAllLanes(reason)
+			}
+		}
+	}
+}
+
 // leaseServices are the checkout's declared services and the brief's
 // pods, each required.
 func (r *Runtime) leaseServices(b *meshapi.Brief, workspace string) ([]sandbox.Service, error) {
