@@ -1389,3 +1389,38 @@ least 40 builds requesting 1 CPU with a limit of 12, and a 9-CPU request then
 waits. `TestAdmitOnDeclaredSumsDeclaredSizes` covers the default: the same
 room admits 12 builds declared at 4. `TestReadAdmitOn` covers the setting
 itself. All three are in internal/nodev1.
+
+## Amendment, 2026-11-30: a lease's finish reports its harness, model, route and version provenance
+
+Goal `a-mesh-job-reports-its-harness-model-and-route-at-finish`. A lease's
+finish (`POST /v1/leases/{id}/finish`, `meshapi.FinishRequest`) now says
+what ran it, beside `result`, `session_ref` and `evidence`. Every field is
+`omitempty` and comes only from the node's own config, binaries and the
+brief, never from the session's output, so none can carry an injected
+credential (ADR-046; `TestALeasesFinishCarriesNoInjectedValue` scans the
+whole finish body for every form `canary.go` registers):
+
+- `harness`: the harness that ran the session, `claude-code` or `codex`
+  (the outcome's own, `claude-code` when none was recorded).
+- `harness_version`: the harness binary's own version, the last field of
+  the first line of `claude --version` / `codex --version`, read once as
+  `mesh node run` starts (`ClaudeSession.Version`, `CodexSession.Version`,
+  carried on `SessionResult.HarnessVersion`); `""` when the binary would
+  not say.
+- `model`: the model the session ran on, as already recorded for the
+  lease's outcome.
+- `route`: the node.yaml `v1.harness_routes` route the lease matched by
+  kind, tenant and repo (`Runtime.routeOf`, `HarnessRoute.String()`, e.g.
+  `the route for build names claude-code`); `""` when no route matched,
+  the node's default harness having run it. An adopted lease reports the
+  route as the new process reads it.
+- `mesh_cli_version`: the node's own version (`Node.Version`).
+- `image_digest`: the digest of the image the lease's pod ran on
+  (`Pods.Config.Image`, by `sandbox.ImageDigest`, cached per image ref,
+  `Runtime.ImageDigestOf` a test's stand-in); `""` when the lease ran
+  unsandboxed, or when the digest could not be read (logged, not cached).
+- `tools`: the node tools the brief named (`node_tools`), in its order.
+
+The finish's `result` itself is the session's own value and is not
+redacted here; only the fail and hand-back reasons pass through
+`Runtime.redact`.

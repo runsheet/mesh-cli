@@ -43,6 +43,10 @@ type CodexSession struct {
 	ControlTimeout time.Duration
 	// Logf hears the session's notices; nothing is logged when nil.
 	Logf func(format string, args ...any)
+	// Version is the codex binary's own version, asked once at the
+	// node's start (noderun.go) and carried into every session's
+	// SessionResult.HarnessVersion; "" when it could not be asked.
+	Version string
 }
 
 // Args is spec's command line after "app-server".
@@ -128,7 +132,7 @@ func (c *CodexSession) Run(ctx context.Context, spec SessionSpec) (SessionResult
 	s.CloseInput()
 	res, waitErr := s.Wait()
 	sr := SessionResult{SessionID: res.ThreadID, Text: tr.lastText, CostUSD: tr.costUSD, Turns: tr.turns,
-		Usage: tr.usage, Duration: res.Duration, Parked: parked}
+		Usage: tr.usage, Duration: res.Duration, Parked: parked, HarnessVersion: c.Version}
 	if ctx.Err() != nil {
 		return sr, ctx.Err()
 	}

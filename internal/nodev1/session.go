@@ -102,6 +102,11 @@ type SessionResult struct {
 	Duration   time.Duration
 	// Parked is a thread's session that ended after ParkAfter of quiet.
 	Parked bool
+	// HarnessVersion is the harness binary's own version, as the Session
+	// that ran it was given (ClaudeSession.Version, CodexSession.Version):
+	// "" when the harness was not asked for it (goal
+	// a-mesh-job-reports-its-harness-model-and-route-at-finish).
+	HarnessVersion string
 }
 
 // Session runs one harnessed session to its end. A cancelled ctx kills
@@ -132,6 +137,10 @@ type ClaudeSession struct {
 	ControlTimeout time.Duration
 	// Logf hears the session's escalations; nothing is logged when nil.
 	Logf func(format string, args ...any)
+	// Version is the claude binary's own version ("2.1.0"), asked once
+	// at the node's start (noderun.go) and carried into every session's
+	// SessionResult.HarnessVersion; "" when it could not be asked.
+	Version string
 }
 
 // Args is spec's command line after -p and the stream flags.
@@ -213,7 +222,8 @@ func (c *ClaudeSession) Run(ctx context.Context, spec SessionSpec) (SessionResul
 	s.CloseInput()
 	res, waitErr := s.Wait()
 	sr := SessionResult{SessionID: res.SessionID, Text: res.Text, CostUSD: res.CostUSD, Turns: res.Turns,
-		Usage: res.Stream.Usage, Models: res.Models, ModelTurns: res.ModelTurns, Duration: res.Duration, Parked: parked}
+		Usage: res.Stream.Usage, Models: res.Models, ModelTurns: res.ModelTurns, Duration: res.Duration, Parked: parked,
+		HarnessVersion: c.Version}
 	if ctx.Err() != nil {
 		return sr, ctx.Err()
 	}
