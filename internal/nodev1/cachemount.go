@@ -2,14 +2,19 @@ package nodev1
 
 // cachemount.go: a lease's pod starts from a warm cache (goal
 // a-v1-lease-starts-from-a-warm-cache, item 2): its tenant's GOMODCACHE,
-// npm cache and pnpm store (cache.go, item 1) are mounted as overlays
-// whose read-only lower is the tenant's shared cache and whose upper and
-// work dirs are this lease's own, under its job directory, so two leases
-// of the same tenant running at once each write without racing the
-// other, and no mount or env of one lease ever names another lease's or
-// another tenant's path. The Go build cache (GOCACHE) is the exception:
-// content-addressed and safe to share, it is one plain read-write mount
-// whose source is the same for every tenant's every lease.
+// npm cache, pnpm store (cache.go, item 1) and Terraform plugin cache
+// (toolcache.go) are mounted as overlays whose read-only lower is the
+// tenant's shared cache and whose upper and work dirs are this lease's
+// own, under its job directory, so two leases of the same tenant running
+// at once each write without racing the other, and no mount or env of
+// one lease ever names another lease's or another tenant's path — a
+// Terraform plugin cache entry is keyed only by provider
+// namespace/type/version/platform, a public, guessable path rather than
+// a content hash, so it needs the same per-tenant isolation gomod, npm
+// and pnpm get, not GOCACHE's. The Go build cache (GOCACHE) is the one
+// exception: content-addressed and safe to share, it is one plain
+// read-write mount whose source is the same for every tenant's every
+// lease.
 
 import (
 	"context"
@@ -27,10 +32,10 @@ import (
 
 // leaseCacheMounts are the mounts and the environment that put b's
 // lease's pod on its tenant's warm cache: an overlay per cache (gomod,
-// npm, pnpm), this lease's own upper and work dirs under leaseDir, and
-// the node's one shared GOCACHE mount. A tenant cache that cannot be
-// made is logged and left out — a cold cache, never a reason to refuse
-// the lease.
+// npm, pnpm, terraform), this lease's own upper and work dirs under
+// leaseDir, and the node's one shared GOCACHE mount. A tenant cache
+// that cannot be made is logged and left out — a cold cache, never a
+// reason to refuse the lease.
 func (r *Runtime) leaseCacheMounts(b *meshapi.Brief, leaseDir string) ([]sandbox.Mount, []string) {
 	var mounts []sandbox.Mount
 	var env []string
@@ -58,6 +63,14 @@ func (r *Runtime) leaseCacheMounts(b *meshapi.Brief, leaseDir string) ([]sandbox
 				}
 				mounts = append(mounts, m)
 				env = append(env, o.envVar+"="+o.source)
+			}
+			if m, err := r.overlayMount(leaseDir, "terraform", dirs.Terraform); err != nil {
+				r.logf("nodev1: lease %s: tenant cache: %v", b.LeaseID, err)
+			} else {
+				mounts = append(mounts, m)
+				toolMounts, toolEnv := r.leaseToolCacheMounts(b, dirs.Terraform)
+				mounts = append(mounts, toolMounts...)
+				env = append(env, toolEnv...)
 			}
 		}
 	}

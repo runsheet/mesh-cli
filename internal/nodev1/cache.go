@@ -2,11 +2,12 @@ package nodev1
 
 // cache.go: per-tenant module and package cache directories (goal
 // a-v1-lease-starts-from-a-warm-cache, item 1): every tenant gets its
-// own GOMODCACHE, npm cache and pnpm store under the node's cache root,
-// so a lease never warms its cache from — or into — another tenant's,
-// and Trim holds any one of those directories under a byte budget by
-// removing its least recently used files first, the same way
-// resources.Mirrors keeps one tenant's git mirrors apart from another's
+// own GOMODCACHE, npm cache, pnpm store and Terraform plugin cache
+// (toolcache.go) under the node's cache root, so a lease never warms
+// its cache from — or into — another tenant's, and Trim holds any one
+// of those directories under a byte budget by removing its least
+// recently used files first, the same way resources.Mirrors keeps one
+// tenant's git mirrors apart from another's
 // (internal/resources/mirrors.go), but by size rather than by age.
 
 import (
@@ -29,10 +30,18 @@ type TenantDirs struct {
 	GoMod string // GOMODCACHE
 	Npm   string // npm_config_cache
 	Pnpm  string // pnpm's store-dir
+	// Terraform is this tenant's own Terraform plugin cache
+	// (toolcache.go's leaseToolCacheMounts). A plugin cache entry is
+	// addressed only by provider namespace/type/version/platform, a
+	// public, guessable path, not a content hash the way a Go module
+	// or a GOCACHE entry is, so it never shares one directory across
+	// tenants: a tenant whose lease plants a package here is the only
+	// tenant whose later lease can ever link and run it.
+	Terraform string
 }
 
 // TenantCache is the node's per-tenant cache root:
-// <Root>/<tenant>/{gomod,npm,pnpm-store}. Root is required.
+// <Root>/<tenant>/{gomod,npm,pnpm-store,terraform}. Root is required.
 type TenantCache struct {
 	// Root holds every tenant's cache directories.
 	Root string
@@ -74,11 +83,12 @@ func (c *TenantCache) Dirs(tenant string) (TenantDirs, error) {
 	}
 	base := filepath.Join(c.Root, cacheSegment(tenant))
 	d := TenantDirs{
-		GoMod: filepath.Join(base, "gomod"),
-		Npm:   filepath.Join(base, "npm"),
-		Pnpm:  filepath.Join(base, "pnpm-store"),
+		GoMod:     filepath.Join(base, "gomod"),
+		Npm:       filepath.Join(base, "npm"),
+		Pnpm:      filepath.Join(base, "pnpm-store"),
+		Terraform: filepath.Join(base, "terraform"),
 	}
-	for _, dir := range []string{d.GoMod, d.Npm, d.Pnpm} {
+	for _, dir := range []string{d.GoMod, d.Npm, d.Pnpm, d.Terraform} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return TenantDirs{}, fmt.Errorf("nodev1: tenant cache: %w", err)
 		}
@@ -86,15 +96,15 @@ func (c *TenantCache) Dirs(tenant string) (TenantDirs, error) {
 	return d, nil
 }
 
-// TrimAll holds tenant's gomod, npm and pnpm-store dirs each under
-// MaxBytes, making them first (as Dirs does).
+// TrimAll holds tenant's gomod, npm, pnpm-store and terraform dirs
+// each under MaxBytes, making them first (as Dirs does).
 func (c *TenantCache) TrimAll(tenant string) (map[string]TrimResult, error) {
 	dirs, err := c.Dirs(tenant)
 	if err != nil {
 		return nil, err
 	}
-	results := make(map[string]TrimResult, 3)
-	for name, dir := range map[string]string{"gomod": dirs.GoMod, "npm": dirs.Npm, "pnpm-store": dirs.Pnpm} {
+	results := make(map[string]TrimResult, 4)
+	for name, dir := range map[string]string{"gomod": dirs.GoMod, "npm": dirs.Npm, "pnpm-store": dirs.Pnpm, "terraform": dirs.Terraform} {
 		res, err := Trim(dir, c.MaxBytes)
 		if err != nil {
 			return results, err
@@ -133,11 +143,11 @@ func (c *TenantCache) Promote(upper, lower string) (PromoteResult, error) {
 	return res, err
 }
 
-// PromoteAll promotes tenant's lease at leaseDir's three overlay upper
-// dirs (cachemount.go: "gomod", "npm", "pnpm" under
-// leaseDir/cache/<name>/upper) into tenant's shared gomod, npm and
-// pnpm-store cache dirs (Dirs), each then trimmed under MaxBytes. The
-// result is keyed as TrimAll's is.
+// PromoteAll promotes tenant's lease at leaseDir's four overlay upper
+// dirs (cachemount.go: "gomod", "npm", "pnpm", "terraform" under
+// leaseDir/cache/<name>/upper) into tenant's shared gomod, npm,
+// pnpm-store and terraform cache dirs (Dirs), each then trimmed under
+// MaxBytes. The result is keyed as TrimAll's is.
 func (c *TenantCache) PromoteAll(tenant, leaseDir string) (map[string]PromoteResult, error) {
 	dirs, err := c.Dirs(tenant)
 	if err != nil {
@@ -149,6 +159,7 @@ func (c *TenantCache) PromoteAll(tenant, leaseDir string) (map[string]PromoteRes
 		{"gomod", "gomod", dirs.GoMod},
 		{"npm", "npm", dirs.Npm},
 		{"pnpm-store", "pnpm", dirs.Pnpm},
+		{"terraform", "terraform", dirs.Terraform},
 	}
 	results := make(map[string]PromoteResult, len(overlays))
 	for _, o := range overlays {
