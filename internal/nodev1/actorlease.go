@@ -14,6 +14,7 @@ import (
 
 	"projectmesh.io/mesh-cli/internal/actor"
 	"projectmesh.io/mesh-cli/internal/meshapi"
+	"projectmesh.io/mesh-cli/internal/nodetools"
 	"projectmesh.io/mesh-cli/internal/sandbox"
 	"projectmesh.io/mesh-cli/internal/scheduler"
 	"projectmesh.io/mesh-cli/internal/secreport"
@@ -277,6 +278,28 @@ func (r *Runtime) setMachine(id string) {
 	if l := r.lease(id); l != nil {
 		l.machine = true
 	}
+}
+
+// setRunSuite records the lease's own run_suite RunSuite (nodeTools),
+// for watchServices to stop its open lanes when a required service
+// dies.
+func (r *Runtime) setRunSuite(id string, rs *nodetools.RunSuite) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if l := r.lease(id); l != nil {
+		l.runSuite = rs
+	}
+}
+
+// runSuiteFor is the lease's RunSuite, set by setRunSuite; nil for a
+// lease with none yet, or whose kind names no run_suite.
+func (r *Runtime) runSuiteFor(id string) *nodetools.RunSuite {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if l := r.lease(id); l != nil {
+		return l.runSuite
+	}
+	return nil
 }
 
 // setEgress records the lease's egress process (ADR-051 decision 1),

@@ -371,6 +371,45 @@ func (r *suiteRun) laneStop(name string) (func(reason string), bool) {
 	return stop, ok
 }
 
+// laneStops is every lane's stop func the run has open right now, for
+// StopAllLanes, which has no one lane's name to ask for (laneStop)
+// unlike stop_suite.
+func (r *suiteRun) laneStops() []func(reason string) {
+	r.laneMu.Lock()
+	defer r.laneMu.Unlock()
+	out := make([]func(reason string), 0, len(r.lanes))
+	for _, stop := range r.lanes {
+		out = append(out, stop)
+	}
+	return out
+}
+
+// StopAllLanes ends every lane still open across every one of the
+// lease's runs, with the same reason, and answers how many it stopped:
+// the node's own service watch (nodev1's watchServices) has no run_id
+// to name, as a session's stop_suite call does, since a required
+// service dying mid-lease reaches whichever runs are going, not only
+// the one a session happens to be polling (ADR-007's amendment, a dead
+// service stops the suite lanes it was validating). Stopping a lane
+// already stopped, or one that ends between this reading its stop func
+// and calling it, does nothing (unitStop.stop is once-only).
+func (s *RunSuite) StopAllLanes(reason string) int {
+	s.mu.Lock()
+	runs := make([]*suiteRun, 0, len(s.runs))
+	for _, r := range s.runs {
+		runs = append(runs, r)
+	}
+	s.mu.Unlock()
+	n := 0
+	for _, r := range runs {
+		for _, stop := range r.laneStops() {
+			stop(reason)
+			n++
+		}
+	}
+	return n
+}
+
 // SuiteOutput is run_suite's output blob.
 type SuiteOutput struct {
 	Steps []SuiteStep  `json:"steps"`

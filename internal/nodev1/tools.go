@@ -75,6 +75,7 @@ func (r *Runtime) nodeTools(b *meshapi.Brief, grant *gitrelay.Grant, workspace s
 				rs.Session = tokens
 			}
 		}
+		r.setRunSuite(b.LeaseID, rs)
 	}
 	var out []mcptool.Tool
 	for _, name := range b.NodeTools {

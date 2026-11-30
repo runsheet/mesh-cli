@@ -37,6 +37,12 @@ type ServiceStatus struct {
 	// Why is why it is not ready: refused, did not start, or its health
 	// check did not pass.
 	Why string
+	// PidsCap is its own process cap (sandbox.services_pids split
+	// between the services, or the service's own pids:, Start): what a
+	// required service's Exit.PidsPeak is compared against to say its
+	// death reached the cap (ADR-007's amendment, a dead service names
+	// its own death).
+	PidsCap int
 }
 
 // Describe is "name (image)".
@@ -141,6 +147,7 @@ func (s *Session) Start(ctx context.Context, services []Service, timeout time.Du
 		if svc.Pids > 0 {
 			l.Pids = svc.Pids
 		}
+		sts[i].PidsCap = l.Pids
 		spec := SidecarSpec{Name: svc.Name, Image: svc.Image, Env: sortedEnv(svc.Env), Command: tunedCommand(svc, l), Limits: l, Tmpfs: s.sb.Config.tmpfsFor(svc, l)}
 		if err := s.sb.Runtime.AddSidecar(ctx, pod, spec); err != nil {
 			if ctx.Err() != nil {

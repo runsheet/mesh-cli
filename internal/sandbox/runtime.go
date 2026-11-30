@@ -139,6 +139,12 @@ type Exit struct {
 	// OOMKilled is the runtime's own word that the kernel killed the
 	// container for memory.
 	OOMKilled bool
+	// PidsPeak is the container's cgroup v2 pids.peak, the most
+	// processes it held at once, set directly on the Fake runtime for
+	// tests (sidecars_test.go, beside ServiceStatus.PidsCap); the
+	// Podman runtime does not read it today, so it is always 0 there
+	// (ADR-007's amendment, a dead service names its own death).
+	PidsPeak int
 }
 
 // AgentState is a detached agent's container as the runtime reads it.

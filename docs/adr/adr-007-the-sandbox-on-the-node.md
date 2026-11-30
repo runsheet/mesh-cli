@@ -716,3 +716,59 @@ case); and, since a 12 GiB limit on a 6 GiB request cannot alone tell
 the limit path from the guard's coincidence at exactly 2×, a 9 GiB
 limit on the same 6 GiB request proves the limit wins literally
 (9216m, not the guard's 12288m).
+
+## Amendment 2026-11-30: a dead service names itself in the lease log and the suite's result
+
+Goal `a-service-container-has-room-for-a-browser`, item 2, following
+item 1's own amendment giving each sidecar its process cap from
+`sandbox.services_pids` or the service's own `pids:` (above, "a
+container is sized by its request, its limit and its priority"'s
+sibling for services' own pids cap). A required service's own process
+cap, once set, is worth watching: a sidecar that hits it dies with
+nothing to say so on its own.
+
+- **`ServiceStatus.PidsCap`** carries the sidecar's own resolved cap —
+  `services_pids` split across the pod's services, or the service's
+  own `pids:` in place of it — from `Session.Start`, beside `Ready`
+  and `Why`, for whatever reads a service's own status after it to
+  compare its death against.
+- **`Exit.PidsPeak`** is the container's cgroup v2 `pids.peak`, the
+  most processes it held at once: set directly on the `Fake` runtime
+  for tests, since the `Podman` runtime does not read it today and so
+  always answers 0 there — an honest gap, not a guess at the rootless
+  cgroupfs path, left for a later item once it can be verified against
+  a running rootless Podman.
+- **The node watches its required services, not only its agent.**
+  `watchPod` (ADR-044) already polls the agent's own container and
+  ends the lease when it dies; `watchServices`, its sibling, polls
+  every required service's sidecar the same way, on the same
+  `PodWatchEvery` ticker, for as long as the lease's pod stands — but
+  a service dying is never the lease's own death the way the agent's
+  is. A dead required service is named once in the node's log — its
+  name, its exit code, and "process cap reached" when its `pids.peak`
+  reached its own `PidsCap` — and the lease's run_suite run, if one is
+  going, has every lane still open stopped with the same words
+  (`RunSuite.StopAllLanes`, run_id-agnostic since the dying service
+  has no one run_id to name, unlike a session's own `stop_suite`): a
+  step a service's death stopped is answered `stopped: true,
+  stop_reason: "service <name> exited <code>[: process cap reached]"`,
+  its own exit still whatever killing it left. The lease itself runs
+  on: its session is told nothing beyond what the stopped lane's
+  answer already says, and a later run_suite call opens new lanes in
+  the same pod same as ever — a required service does not come back
+  once it is gone, so a lane that asks for one again finds it still
+  dead.
+
+### Tests
+
+`internal/sandbox/sidecars_test.go`'s
+`TestServiceStatusNamesItsOwnPidsCap`: a service with no `pids:` of its
+own gets the pod's split `services_pids`, and one with `pids: 2048`
+gets exactly that, both on `ServiceStatus.PidsCap`. `internal/nodev1/servicewatch_test.go`'s
+`TestWatchServicesNamesADeadRequiredServiceAndStopsOpenLanes`: a lease
+pod with one required service (`pids: 200`) and one open run_suite
+lane, the service's sidecar ended on the `Fake` runtime at exit 1 with
+`PidsPeak: 200` — the node's log names `service db exited 1: process
+cap reached`, and the run's finished answer has the lane's step
+`stopped: true` with the same words in its `stop_reason`, while the
+lease itself is left running (not cancelled).

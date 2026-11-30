@@ -32,6 +32,7 @@ import (
 	"projectmesh.io/mesh-cli/internal/githarden"
 	"projectmesh.io/mesh-cli/internal/gitrelay"
 	"projectmesh.io/mesh-cli/internal/meshapi"
+	"projectmesh.io/mesh-cli/internal/nodetools"
 	"projectmesh.io/mesh-cli/internal/resources"
 	"projectmesh.io/mesh-cli/internal/sandbox"
 	"projectmesh.io/mesh-cli/internal/scheduler"
@@ -566,6 +567,11 @@ type running struct {
 	// adopter now holds the process and stops it at its own release.
 	// nil for a lease whose egress process this node did not start.
 	disownEgress func()
+	// runSuite is the lease's run_suite tool's own RunSuite, set once
+	// nodeTools builds it, for the lease's service watch
+	// (watchServices) to stop every lane still open when a required
+	// service dies: nil for a lease whose kind names no run_suite.
+	runSuite *nodetools.RunSuite
 }
 
 // touch is the lease's session showing progress: its progress_at in the

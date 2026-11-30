@@ -555,6 +555,12 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 		toolLadder = nil
 	}
 	tools, rec := r.nodeTools(b, grant, workspace, tokens, toolLadder, mb, suites, pusher, clock, tb, tnt.Tainted)
+	if lp != nil {
+		// a required service dying mid-lease names itself and stops
+		// the lease's own open suite lanes, never the lease (watchPod,
+		// above, is the one that ends it, on its agent's own death)
+		go r.watchServices(ctx, b.LeaseID, lp)
+	}
 	var machineTools map[string]mcptool.Tool
 	if machine {
 		r.setMachine(b.LeaseID)
