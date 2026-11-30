@@ -313,6 +313,35 @@ func TestRunTakesALeaseRunsOneSessionAndFinishes(t *testing.T) {
 	}
 }
 
+// A lease that ran with no route and unsandboxed reports no route or
+// image_digest, both "", and the rest of its provenance as ever (goal
+// a-mesh-job-reports-its-harness-model-and-route-at-finish; the routed,
+// sandboxed case is podsession_test.go's).
+func TestLeaseFinishReportsNoRouteOrImageDigestWithNeither(t *testing.T) {
+	sess := &stubSession{
+		calls:  []string{"conform/brief", "conform/submit"},
+		result: SessionResult{SessionID: "sess-bare", Text: "submitted", Turns: 1, HarnessVersion: "2.1.0"},
+	}
+	g := newRig(t, sess)
+	job := g.offer(t, nil)
+	if err := run(t, g, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	lease := g.fake.LeaseOf(job)
+	if g.fake.Ended(lease) != "finish" {
+		t.Fatalf("lease %s ended %q; hand-backs %v", lease, g.fake.Ended(lease), g.fake.Calls("hand-back"))
+	}
+	var req meshapi.FinishRequest
+	json.Unmarshal(g.fake.Calls("finish")[0].Body, &req)
+	if req.Route != "" || req.ImageDigest != "" {
+		t.Fatalf("finish route %q image_digest %q; the rig set neither a route nor a sandbox", req.Route, req.ImageDigest)
+	}
+	if req.Harness != "claude-code" || req.HarnessVersion != "2.1.0" || req.Model != "haiku" || req.MeshCLIVersion != "v0.0.0-test" ||
+		strings.Join(req.Tools, ",") != "result,hand_back,progress" {
+		t.Fatalf("finish provenance %+v", req)
+	}
+}
+
 // A node whose runtime refuses a cache's overlay mount still finishes
 // its leases: probeCacheMountOnce (cachemount.go) turns tenant cache
 // overlays off for the rest of the process rather than holding any

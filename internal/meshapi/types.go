@@ -948,11 +948,23 @@ func (e *Escalation) UnmarshalJSON(b []byte) error {
 }
 
 // FinishRequest is POST /v1/leases/{id}/finish: the product's opaque
-// result and the session's ref, for a later resume.
+// result and the session's ref, for a later resume, and the lease's own
+// provenance — the harness it ran on and that harness's own version, the
+// model it ended on, the route that placed it there (empty when no route
+// named one), this node's mesh-cli version, the image its pod ran on
+// (empty when the lease ran unsandboxed) and the node tools its brief
+// named (goal a-mesh-job-reports-its-harness-model-and-route-at-finish).
 type FinishRequest struct {
-	Result     json.RawMessage `json:"result"`
-	SessionRef string          `json:"session_ref,omitempty"`
-	Evidence   []string        `json:"evidence,omitempty"`
+	Result         json.RawMessage `json:"result"`
+	SessionRef     string          `json:"session_ref,omitempty"`
+	Evidence       []string        `json:"evidence,omitempty"`
+	Harness        string          `json:"harness,omitempty"`
+	HarnessVersion string          `json:"harness_version,omitempty"`
+	Model          string          `json:"model,omitempty"`
+	Route          string          `json:"route,omitempty"`
+	MeshCLIVersion string          `json:"mesh_cli_version,omitempty"`
+	ImageDigest    string          `json:"image_digest,omitempty"`
+	Tools          []string        `json:"tools,omitempty"`
 }
 
 // FailRequest is POST /v1/leases/{id}/fail: a work failure, which ends

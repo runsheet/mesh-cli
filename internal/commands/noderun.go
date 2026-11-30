@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -496,16 +497,32 @@ func (p nodeRunMachineProbe) Read() (nodev1.MachineReading, error) {
 func nodeRunSessionOf(kind string, unattended bool, stderr io.Writer, logf func(string, ...any)) ([]string, nodev1.Session, error) {
 	switch kind {
 	case "", "claude-code":
-		sess := &nodev1.ClaudeSession{Stderr: stderr, Logf: logf}
+		sess := &nodev1.ClaudeSession{Stderr: stderr, Logf: logf, Version: harnessBinaryVersion("claude")}
 		if unattended {
 			sess.ExtraArgs = []string{"--dangerously-skip-permissions"}
 		}
 		return []string{"claude-code"}, sess, nil
 	case "codex":
-		return []string{"codex"}, &nodev1.CodexSession{Stderr: stderr, Logf: logf}, nil
+		return []string{"codex"}, &nodev1.CodexSession{Stderr: stderr, Logf: logf, Version: harnessBinaryVersion("codex")}, nil
 	default:
 		return nil, nil, fmt.Errorf("mesh node run: --harness must be claude-code or codex, not %q", kind)
 	}
+}
+
+// harnessBinaryVersion is binary's own version ("2.1.0"), asked once at
+// the node's start (`<binary> --version`, its first line's last field);
+// "" when the binary is not on PATH or does not answer one, so a lease's
+// finish simply reports no harness_version rather than fail to start.
+func harnessBinaryVersion(binary string) string {
+	out, err := exec.Command(binary, "--version").Output()
+	if err != nil {
+		return ""
+	}
+	fields := strings.Fields(strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0]))
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[len(fields)-1]
 }
 
 // nodeRunSessions is the node's harness registry: the --harness

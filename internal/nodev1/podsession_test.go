@@ -319,6 +319,55 @@ func TestAPodWhoseServiceFailsHandsBackCannotRun(t *testing.T) {
 	assertReleased(t, g, job)
 }
 
+// A build-kind lease routed to claude-code and run in its pod finishes
+// with its whole provenance (goal
+// a-mesh-job-reports-its-harness-model-and-route-at-finish): the harness
+// and model the brief named, the harness version its session was given,
+// the route that placed it, this node's mesh-cli version, the digest of
+// the image its pod ran on and the node tools its brief named.
+func TestASandboxedRoutedLeaseFinishesWithItsProvenance(t *testing.T) {
+	g, sb, sess := podRig(t)
+	sess.Version = "2.1.0"
+	routes := filepath.Join(t.TempDir(), "node.yaml")
+	if err := os.WriteFile(routes, []byte("v1:\n  harness_routes:\n    - {kind: build, harness: claude-code}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g.rt.HarnessRoutesPath = routes
+	var inspected []string
+	g.rt.ImageDigestOf = func(_ context.Context, ref string) (string, error) {
+		inspected = append(inspected, ref)
+		return "sha256:abc123", nil
+	}
+	sb.Agent = hostAgent(t, filepath.Join(t.TempDir(), "claude"), "")
+	job := g.offer(t, func(b *meshapi.Brief) {
+		b.Kind = "conform/build"
+		b.FinishTool, b.FinishSchema = "", nil
+	})
+	run(t, g, context.Background())
+
+	fin := g.fake.Calls("finish")
+	if len(fin) != 1 {
+		t.Fatalf("%d finishes; hand-backs %+v", len(fin), g.fake.Calls("hand-back"))
+	}
+	var req meshapi.FinishRequest
+	if err := json.Unmarshal(fin[0].Body, &req); err != nil {
+		t.Fatal(err)
+	}
+	want := meshapi.FinishRequest{
+		Harness: "claude-code", HarnessVersion: "2.1.0", Model: "haiku",
+		Route: "the route for build names claude-code", MeshCLIVersion: "v0.0.0-test",
+		ImageDigest: "sha256:abc123", Tools: []string{"result", "hand_back", "progress"},
+	}
+	if req.Harness != want.Harness || req.HarnessVersion != want.HarnessVersion || req.Model != want.Model || req.Route != want.Route ||
+		req.MeshCLIVersion != want.MeshCLIVersion || req.ImageDigest != want.ImageDigest || !slices.Equal(req.Tools, want.Tools) {
+		t.Fatalf("finish provenance\n got %+v\nwant %+v", req, want)
+	}
+	if !slices.Equal(inspected, []string{"mesh-node:test"}) {
+		t.Errorf("inspected %v, want the pod's image alone", inspected)
+	}
+	assertReleased(t, g, job)
+}
+
 // A lease whose first agent run is refused for its tenant cache's
 // overlay mount (goal the-warm-cache-mounts-on-the-nodes-podman, item
 // 3) is retried once with the tenant cache dropped — its shared build

@@ -189,6 +189,11 @@ type Runtime struct {
 	// is the image its network rules load from.
 	Sandbox  sandbox.Runtime
 	PodImage string
+	// ImageDigestOf, set by a test, replaces the real podman image
+	// inspect (sandbox.ImageDigest) a sandboxed lease's finish reports
+	// as its image_digest; nil asks the real one, cached per image
+	// (imageDigestOf, lease.go).
+	ImageDigestOf func(ctx context.Context, ref string) (string, error)
 	// HostSuites is the explicit opt-in to run_suite running its steps
 	// on the host when the lease has no pod: only for a node whose
 	// sessions themselves run on the host, unsandboxed (dev, test, a node
@@ -405,6 +410,10 @@ type Runtime struct {
 	// routes are node.yaml's harness routes as last read
 	// (harnessroute.go), under their own lock
 	routes routesCache
+	// digestRef and digest are the image last asked for its digest and
+	// its answer (imageDigestOf, lease.go): a PodImage other than
+	// digestRef is asked again rather than reusing the old one's.
+	digestRef, digest string
 	// noProvider is set once Mesh refused a usage report's provider
 	// (lease.go's postUsage): later reports leave it out
 	noProvider atomic.Bool

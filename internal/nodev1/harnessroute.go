@@ -307,6 +307,19 @@ func (r *Runtime) sessionFor(b *meshapi.Brief) (Session, error) {
 	return nil, &harnessError{harness: name, cause: meshapi.CauseCannotRun, why: why}
 }
 
+// routeOf is the route that placed b's lease on its harness, as the
+// finish reports it (meshapi.FinishRequest.Route): "" when no route
+// names b's kind, tenant or repo, which runs on the node's own harness
+// as it always has (goal
+// a-mesh-job-reports-its-harness-model-and-route-at-finish).
+func (r *Runtime) routeOf(b *meshapi.Brief) string {
+	route, routed := routeFor(r.harnessRoutes(), b.Kind, b.Tenant, briefRepo(b))
+	if !routed {
+		return ""
+	}
+	return route.String()
+}
+
 // briefRepo is the repository a brief's job works on, owner/name.
 func briefRepo(b *meshapi.Brief) string {
 	if b.Code != nil && b.Code.Repo.FullName != "" {

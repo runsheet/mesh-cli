@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -230,6 +231,64 @@ func TestTheRelayInjectsTheCarriedCredentials(t *testing.T) {
 		if n := g.latchkey.asks(ref); n != 1 {
 			t.Fatalf("%s asked %d times", ref, n)
 		}
+	}
+}
+
+// A lease whose session ran with injected credentials registered
+// finishes with its provenance and none of their values (goal
+// a-mesh-job-reports-its-harness-model-and-route-at-finish): every form
+// canary.go registered for the lease — the value, its URL-encoded and
+// base64 forms — is absent from the whole finish body.
+func TestALeasesFinishCarriesNoInjectedValue(t *testing.T) {
+	g, sb, sess := podRig(t)
+	sess.Version = "2.1.0"
+	routes := filepath.Join(t.TempDir(), "node.yaml")
+	if err := os.WriteFile(routes, []byte("v1:\n  harness_routes:\n    - {kind: build, harness: claude-code}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g.rt.HarnessRoutesPath = routes
+	g.rt.ImageDigestOf = func(context.Context, string) (string, error) { return "sha256:abc123", nil }
+	injectHostRig(t, g)
+	carryAll(g.latchkey)
+	var forms []string
+	agent := hostAgent(t, filepath.Join(t.TempDir(), "claude"), "")
+	sb.Agent = func(ctx context.Context, spec sandbox.AgentSpec) (sandbox.Exit, error) {
+		g.rt.injectedMu.Lock()
+		for _, v := range g.rt.injected {
+			v.mu.RLock()
+			forms = append(forms, v.forms...)
+			v.mu.RUnlock()
+		}
+		g.rt.injectedMu.Unlock()
+		return agent(ctx, spec)
+	}
+	g.offer(t, func(b *meshapi.Brief) {
+		injectBrief(b)
+		b.Kind = "conform/build"
+	})
+	run(t, g, context.Background())
+
+	fin := g.fake.Calls("finish")
+	if len(fin) != 1 {
+		t.Fatalf("%d finishes; hand-backs %+v", len(fin), g.fake.Calls("hand-back"))
+	}
+	for _, v := range []string{injSecretToken, injChildToken, injQueryKey} {
+		for _, f := range valueForms(v) {
+			if len(f) >= minInjectedValue && !slices.Contains(forms, f) {
+				t.Fatalf("the lease never registered %q's form %q; registered %d forms", v, f, len(forms))
+			}
+		}
+	}
+	body := string(fin[0].Body)
+	for _, f := range forms {
+		if strings.Contains(body, f) {
+			t.Fatalf("the finish carries an injected value's form %q:\n%s", f, body)
+		}
+	}
+	var req meshapi.FinishRequest
+	json.Unmarshal(fin[0].Body, &req)
+	if req.HarnessVersion != "2.1.0" || req.Route == "" || req.MeshCLIVersion == "" || req.ImageDigest != "sha256:abc123" || len(req.Tools) == 0 {
+		t.Fatalf("the finish's provenance is not all there to scan: %s", body)
 	}
 }
 

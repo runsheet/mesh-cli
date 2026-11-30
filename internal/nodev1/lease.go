@@ -78,8 +78,12 @@ type outcome struct {
 	// harness, provider and model are the session's harness, the model
 	// provider it ran on (its account's vendor, else the harness's own)
 	// and the model it ended on, for the usage report: the lease's
-	// provenance (harnessroute.go).
-	harness, provider, model string
+	// provenance (harnessroute.go). harnessVersion is the harness
+	// binary's own version (SessionResult.HarnessVersion), and route is
+	// the route that placed the lease on its harness, "" when none did
+	// (routeOf, harnessroute.go) — the finish's own provenance (goal
+	// a-mesh-job-reports-its-harness-model-and-route-at-finish).
+	harness, provider, model, harnessVersion, route string
 	// counts are the session's content-free counts and stopped the stop
 	// rule that ended it, nil when none did (stoprules.go).
 	counts  meshapi.Counts
@@ -770,7 +774,8 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 		err = r.harnessDidNotStart(b, res, err, sctx)
 	}
 	o := outcome{result: res, err: err, finish: fin.result(), handBack: hb.asked(), escalations: taken(ladder.Steps()), evidence: rec.IDs(),
-		account: account, harness: b.Harness.Name, provider: providerOf(account, b.Harness.Name), model: ladder.Model(), parked: res.Parked, counts: watch.close()}
+		account: account, harness: b.Harness.Name, provider: providerOf(account, b.Harness.Name), model: ladder.Model(), parked: res.Parked, counts: watch.close(),
+		harnessVersion: res.HarnessVersion, route: r.routeOf(b)}
 	o.counts.Tools = sl.usage(o.counts.Tools)
 	if e := vals.exposure(); e != nil {
 		o.exposed, o.err = e, nil
@@ -1175,7 +1180,11 @@ func (r *Runtime) report(id string, b *meshapi.Brief, o outcome) (end actor.End)
 		result, _ = json.Marshal(map[string]string{"text": clip(o.result.Text, 16<<10)})
 	}
 	result = withinBodyLimit(result, func(format string, args ...any) { r.logf("nodev1: lease %s: "+format, append([]any{id}, args...)...) })
-	st, err := r.API.Finish(ctx, id, meshapi.FinishRequest{Result: result, SessionRef: o.result.SessionID, Evidence: o.evidence})
+	st, err := r.API.Finish(ctx, id, meshapi.FinishRequest{
+		Result: result, SessionRef: o.result.SessionID, Evidence: o.evidence,
+		Harness: cmp.Or(o.harness, "claude-code"), HarnessVersion: o.harnessVersion, Model: o.model,
+		Route: o.route, MeshCLIVersion: r.Node.Version, ImageDigest: r.imageDigestOf(ctx), Tools: b.NodeTools,
+	})
 	if err != nil {
 		r.logf("nodev1: lease %s: finish: %v", id, err)
 		return actor.End{Report: actor.ReportFinish, Reason: err.Error()}
@@ -1229,6 +1238,41 @@ func (r *Runtime) postUsage(id string, o outcome) {
 	if err != nil {
 		r.logf("nodev1: lease %s: usage: %v", id, err)
 	}
+}
+
+// imageDigestOf is the digest of the image a sandboxed lease's session
+// ran on (`--sandbox`, Pods.Config.Image), for the finish's image_digest:
+// "" for a lease that ran unsandboxed, else the real podman inspect
+// (sandbox.ImageDigest) or ImageDigestOf when a test set one, its answer
+// cached per image so a lease's finish does not wait on a fresh podman
+// exec; a failed inspect is "" and asked again next time.
+func (r *Runtime) imageDigestOf(ctx context.Context) string {
+	if r.Pods == nil || r.Pods.Config.Image == "" {
+		return ""
+	}
+	ref := r.Pods.Config.Image
+	r.mu.Lock()
+	if r.digestRef == ref {
+		d := r.digest
+		r.mu.Unlock()
+		return d
+	}
+	r.mu.Unlock()
+	probe := r.ImageDigestOf
+	if probe == nil {
+		probe = func(ctx context.Context, ref string) (string, error) {
+			return sandbox.ImageDigest(ctx, sandbox.ExecRunner, ref)
+		}
+	}
+	d, err := probe(ctx, ref)
+	if err != nil {
+		r.logf("nodev1: image digest: %v", err)
+		return ""
+	}
+	r.mu.Lock()
+	r.digestRef, r.digest = ref, d
+	r.mu.Unlock()
+	return d
 }
 
 // providerRefused is whether err is Mesh refusing a usage report's
