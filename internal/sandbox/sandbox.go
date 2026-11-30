@@ -24,6 +24,7 @@ const (
 	DefaultPids           = 4096
 	DefaultServicesCPUs   = 2.0
 	DefaultServicesMemory = "4g"
+	DefaultServicesPids   = 8192
 	// DefaultImageRepo is the node image; its tag is the node's version.
 	DefaultImageRepo = "ghcr.io/runsheet/mesh-node"
 	// DefaultPath is the agent's PATH in the node image.

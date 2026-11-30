@@ -54,8 +54,12 @@ type Service struct {
 	Health   *HealthCheck      // from options' --health-* flags; nil when none
 	Required bool              // services.yml defaults true; a workflow's are false
 	Tuned    bool              // Command is the default test tuning of a known database
-	From     string            // the file it was read from, relative to the repo
-	Refused  bool              // its registry is not allowed; never pulled
+	// Pids is the sidecar's own process cap, from services.yml's
+	// `pids:`, replacing the node's sandbox.services_pids (more or
+	// fewer); 0 is none.
+	Pids    int
+	From    string // the file it was read from, relative to the repo
+	Refused bool   // its registry is not allowed; never pulled
 	// Tmpfs are RAM-backed mounts in the service's container: what
 	// services.yml's `tmpfs:` names, else a tuned Postgres's data
 	// directory's parent (postgresTmpfs); none with `tmpfs: false`.
@@ -134,6 +138,7 @@ type spec struct {
 	Ports       []any     `yaml:"ports"`
 	Options     string    `yaml:"options"`
 	Command     yaml.Node `yaml:"command"`
+	Pids        int       `yaml:"pids"`
 	Required    *bool     `yaml:"required"`
 	Tuning      *bool     `yaml:"tuning"`
 	Tmpfs       yaml.Node `yaml:"tmpfs"`
@@ -173,6 +178,9 @@ func parseServicesFile(b []byte, from string) ([]Service, error) {
 		if s.Image == "" {
 			return nil, fmt.Errorf("service %s: no image", name)
 		}
+		if s.Pids < 0 {
+			return nil, fmt.Errorf("service %s: pids cannot be negative", name)
+		}
 		out = append(out, s)
 	}
 	return out, nil
@@ -181,7 +189,7 @@ func parseServicesFile(b []byte, from string) ([]Service, error) {
 // build turns a spec into a Service, resolving ${{ }} expressions by
 // resolve (nil: every expression is dropped).
 func build(name string, sp spec, from string, resolve func(string) (string, bool)) Service {
-	s := Service{Name: name, From: from, Env: map[string]string{}}
+	s := Service{Name: name, From: from, Env: map[string]string{}, Pids: sp.Pids}
 	expr := func(what, v string) (string, bool) {
 		if !strings.Contains(v, "${{") {
 			return v, true

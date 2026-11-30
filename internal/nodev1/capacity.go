@@ -68,8 +68,28 @@ func (r *Runtime) assistantKind(b *meshapi.Brief) bool {
 // A validation kind's lease draws the validation reserve first (P1 of
 // goal a-v1-node-reserves-room-for-validations-and-sizes-its-reserves-from-use;
 // reserveAsk), and keeps its slot and cache as before.
+//
+// What it holds of the node is its learned request (learnedrequest.go),
+// not the brief's declared resources, once its kind has run enough
+// measured leases to trust (goal a-job-is-sized-by-request-and-limit):
+// the lease's own hard cap (the sandbox's limitsOf(b.Resources)) is
+// unchanged either way.
+//
+// Which it holds is v1.admit_on (admiton.go): declared, the default,
+// holds the brief's declared resources as before; requests holds the
+// learned CPU request in their place. Memory is admitted on its declared
+// size either way in this first cut (its headroom is goal
+// a-jobs-memory-limit-keeps-burst-headroom).
 func (r *Runtime) leaseAsk(b *meshapi.Brief, lease *meshapi.Lease) scheduler.Ask {
 	ask := askOf(b, lease)
+	if r.AdmitOn == AdmitOnRequests {
+		req := r.leaseRequest(b)
+		if req.CPUs != b.Resources.CPUs {
+			r.logf("nodev1: lease %s (%s) is admitted on a learned request of %g cpus; its declared (and hard cap) is %g cpus",
+				lease.LeaseID, path.Base(b.Kind), req.CPUs, b.Resources.CPUs)
+		}
+		ask.CPUs = req.CPUs
+	}
 	if r.assistantKind(b) {
 		ask.Reserved, ask.Slot, ask.Cache = true, false, scheduler.CacheNone
 		return ask

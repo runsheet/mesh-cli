@@ -38,6 +38,10 @@ type SandboxConfig struct {
 	// (default 2, 4g).
 	ServicesCPUs   float64 `yaml:"services_cpus,omitempty"`
 	ServicesMemory string  `yaml:"services_memory,omitempty"`
+	// ServicesPids is each sidecar's process cap (default 8192); a
+	// services.yml service's own `pids:` replaces it for that sidecar
+	// alone.
+	ServicesPids int `yaml:"services_pids,omitempty"`
 	// Registries are where service images may come from (default
 	// docker.io, ghcr.io, *.pkg.dev, quay.io).
 	Registries []string `yaml:"registries,omitempty"`
@@ -75,7 +79,7 @@ func (c *SandboxConfig) UnmarshalYAML(n *yaml.Node) error {
 
 // IsZero leaves an unset block out of a saved node.yaml.
 func (c SandboxConfig) IsZero() bool {
-	return c.Mode == "" && c.CPUs == 0 && c.Memory == "" && c.Pids == 0 && c.ServicesCPUs == 0 && c.ServicesMemory == "" && len(c.Registries) == 0 && c.Image == "" && c.ServiceTimeout == 0 && c.ServicesTmpfs == ""
+	return c.Mode == "" && c.CPUs == 0 && c.Memory == "" && c.Pids == 0 && c.ServicesCPUs == 0 && c.ServicesMemory == "" && c.ServicesPids == 0 && len(c.Registries) == 0 && c.Image == "" && c.ServiceTimeout == 0 && c.ServicesTmpfs == ""
 }
 
 // Validate refuses a mode other than on or off and negative limits.
@@ -85,8 +89,8 @@ func (c SandboxConfig) Validate() error {
 	default:
 		return fmt.Errorf("sandbox.mode %q: want on or off", c.Mode)
 	}
-	if c.CPUs < 0 || c.ServicesCPUs < 0 || c.Pids < 0 || c.ServiceTimeout < 0 {
-		return errors.New("sandbox: cpus, services_cpus, pids and service_timeout cannot be negative")
+	if c.CPUs < 0 || c.ServicesCPUs < 0 || c.Pids < 0 || c.ServicesPids < 0 || c.ServiceTimeout < 0 {
+		return errors.New("sandbox: cpus, services_cpus, pids, services_pids and service_timeout cannot be negative")
 	}
 	return nil
 }
@@ -101,7 +105,7 @@ func (c SandboxConfig) Settings(version string) sandbox.Config {
 	s := sandbox.Config{
 		Image:          image,
 		Limits:         sandbox.Limits{CPUs: c.CPUs, Memory: c.Memory, Pids: c.Pids},
-		ServicesLimits: sandbox.Limits{CPUs: c.ServicesCPUs, Memory: c.ServicesMemory},
+		ServicesLimits: sandbox.Limits{CPUs: c.ServicesCPUs, Memory: c.ServicesMemory, Pids: c.ServicesPids},
 		Registries:     c.Registries,
 		Network:        sandbox.DefaultNetwork(),
 		ServiceTimeout: c.ServiceTimeout,
@@ -121,6 +125,9 @@ func (c SandboxConfig) Settings(version string) sandbox.Config {
 	}
 	if s.ServicesLimits.Memory == "" {
 		s.ServicesLimits.Memory = sandbox.DefaultServicesMemory
+	}
+	if s.ServicesLimits.Pids == 0 {
+		s.ServicesLimits.Pids = sandbox.DefaultServicesPids
 	}
 	if len(s.Registries) == 0 {
 		s.Registries = append([]string(nil), sandbox.DefaultRegistries...)

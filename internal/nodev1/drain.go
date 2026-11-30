@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"projectmesh.io/mesh-cli/internal/meshapi"
+	"projectmesh.io/mesh-cli/internal/resources"
 )
 
 // The operator's drain (`mesh node drain` on a v1 node; ADR-044
@@ -74,7 +75,91 @@ type Status struct {
 	Waiting  []WaitingStatus `json:"waiting,omitempty"`
 	Reserves []ReserveStatus `json:"reserves,omitempty"`
 	Usage    []KindUsage     `json:"usage,omitempty"`
-	At       time.Time       `json:"at"`
+	// ToolCache is the node's Terraform plugin cache (toolcache.go):
+	// Bytes is every tenant's own cache dir combined, each one scoped
+	// to its tenant alone (never a lease's pod sharing another
+	// tenant's), and Hits/Misses are this node's lifetime count across
+	// every tenant's leases.
+	ToolCache ToolCacheStatus `json:"tool_cache"`
+	// RefusedHosts are the hosts a validation's own dependency fetch
+	// (a Go module, an npm or Terraform provider registry, Terraform's
+	// own checkpoint) named refused in the last 24 hours
+	// (validate.ClassifyDependencyFetchRefusal, validatelease.go's
+	// refusedFetchHosts, Runtime.noteRefusedFetch), each with how many
+	// times. A host that stops recurring simply falls off the list the
+	// next time Status is read (refusedHostsLocked) — nothing marks the
+	// moment it ages out.
+	RefusedHosts []RefusedHostStatus `json:"refused_hosts,omitempty"`
+	At           time.Time           `json:"at"`
+}
+
+// RefusedHostStatus is one host a dependency fetch named refused, and
+// how many times in the last 24 hours.
+type RefusedHostStatus struct {
+	Host  string `json:"host"`
+	Count int    `json:"count"`
+}
+
+// refusedHostEvent is one dependency fetch a validation's own step
+// named refused, and when (Runtime.clock()).
+type refusedHostEvent struct {
+	host string
+	at   time.Time
+}
+
+// refusedHostWindow is how long a refused host is still counted on
+// Status before it ages out.
+const refusedHostWindow = 24 * time.Hour
+
+// noteRefusedFetch records host as refused now (r.clock()), toward
+// Status's RefusedHosts; "" does nothing.
+func (r *Runtime) noteRefusedFetch(host string) {
+	if host == "" {
+		return
+	}
+	now := r.clock()
+	r.mu.Lock()
+	r.refusedHosts = append(r.refusedHosts, refusedHostEvent{host: host, at: now})
+	r.mu.Unlock()
+}
+
+// refusedHostsLocked is Status's RefusedHosts: r.refusedHosts trimmed
+// of anything older than refusedHostWindow (r.clock()), then counted
+// per host and sorted by host name. r.mu must already be held (Status
+// holds it for the whole of its own read).
+func (r *Runtime) refusedHostsLocked() []RefusedHostStatus {
+	now := r.clock()
+	cutoff := now.Add(-refusedHostWindow)
+	kept := r.refusedHosts[:0]
+	counts := map[string]int{}
+	for _, e := range r.refusedHosts {
+		if e.at.Before(cutoff) {
+			continue
+		}
+		kept = append(kept, e)
+		counts[e.host]++
+	}
+	r.refusedHosts = kept
+	if len(counts) == 0 {
+		return nil
+	}
+	out := make([]RefusedHostStatus, 0, len(counts))
+	for host, count := range counts {
+		out = append(out, RefusedHostStatus{Host: host, Count: count})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Host < out[j].Host })
+	return out
+}
+
+// ToolCacheStatus is the node's Terraform plugin cache, for Status:
+// Bytes the combined current size on disk of every tenant's own cache
+// dir, Hits and Misses this node's own lifetime count of leases whose
+// pod opened against its tenant's already warm cache (Hits) or an
+// empty one (Misses) (toolcache.go's leaseToolCacheMounts).
+type ToolCacheStatus struct {
+	Bytes  int64 `json:"bytes"`
+	Hits   int   `json:"hits"`
+	Misses int   `json:"misses"`
 }
 
 // WaitingStatus is one ask waiting for the node's room: the lease (and
@@ -125,6 +210,35 @@ type LeaseStatus struct {
 	// lease whose egress ran as a process of its own: that process,
 	// once it has died. Empty in every other case.
 	AdoptableReason string `json:"adoptable_reason,omitempty"`
+	// Limit is the lease's hard cap (its brief's declared resources,
+	// goal a-job-is-sized-by-request-and-limit); Request what the node
+	// holds of its own scheduler for it, learned from its kind's
+	// measured peaks once there are enough to trust (learnedrequest.go),
+	// the declared figure otherwise; Now its containers' latest reading;
+	// Peak the most they have used together so far (usage.go). Every
+	// field zero for a lease with no brief recorded yet (adoption, or a
+	// bare *running* a test put directly).
+	LimitCPUs    float64 `json:"limit_cpus,omitempty"`
+	LimitMemGB   float64 `json:"limit_mem_gb,omitempty"`
+	RequestCPUs  float64 `json:"request_cpus,omitempty"`
+	RequestMemGB float64 `json:"request_mem_gb,omitempty"`
+	NowCPUs      float64 `json:"now_cpus,omitempty"`
+	NowMemGB     float64 `json:"now_mem_gb,omitempty"`
+	PeakCPUs     float64 `json:"peak_cpus,omitempty"`
+	PeakMemGB    float64 `json:"peak_mem_gb,omitempty"`
+}
+
+// resourceLine is l's limit, request, now and peak (goal
+// a-job-is-sized-by-request-and-limit), for its `mesh node status` line.
+func (l LeaseStatus) resourceLine() string {
+	return fmt.Sprintf("limit %s, request %s, now %s, peak %s",
+		cpuMemLine(l.LimitCPUs, l.LimitMemGB), cpuMemLine(l.RequestCPUs, l.RequestMemGB),
+		cpuMemLine(l.NowCPUs, l.NowMemGB), cpuMemLine(l.PeakCPUs, l.PeakMemGB))
+}
+
+// cpuMemLine is cpus and memGB as resourceLine's words show them.
+func cpuMemLine(cpus, memGB float64) string {
+	return fmt.Sprintf("%.2f cpus/%.2f GB", cpus, memGB)
 }
 
 // adoptability is whether l's hand-off could pick it back up, and why
@@ -348,6 +462,10 @@ func (r *Runtime) handBackAll(why string, cause error) {
 
 // Status is the node as it stands now.
 func (r *Runtime) Status() Status {
+	// read before r.mu: toolCacheStatus walks the cache dir on disk, and
+	// must never hold Status up for anything else locked on r.mu while
+	// it does
+	toolCache := r.toolCacheStatus()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s := Status{
@@ -355,6 +473,7 @@ func (r *Runtime) Status() Status {
 		Draining: r.drain, DrainReason: r.drainReason, DiskGate: r.diskGateReason,
 		Adopting: r.Actors && (!r.adoptScanned || r.adoptPending > 0),
 		Leases:   []LeaseStatus{}, At: time.Now().UTC(),
+		ToolCache: toolCache,
 	}
 	if r.hostRead {
 		s.Host = r.hostReading
@@ -370,11 +489,21 @@ func (r *Runtime) Status() Status {
 	}
 	for _, e := range r.leases.All() {
 		adoptable, reason := adoptability(e.Value)
-		s.Leases = append(s.Leases, LeaseStatus{LeaseID: e.ID, JobID: e.Value.jobID, Kind: e.Value.kind, Since: e.Value.started.UTC(), Adoptable: adoptable, AdoptableReason: reason})
+		ls := LeaseStatus{LeaseID: e.ID, JobID: e.Value.jobID, Kind: e.Value.kind, Since: e.Value.started.UTC(), Adoptable: adoptable, AdoptableReason: reason}
+		if b := e.Value.brief; b != nil {
+			ls.LimitCPUs, ls.LimitMemGB = b.Resources.CPUs, b.Resources.MemGB
+			req := r.leaseRequest(b)
+			ls.RequestCPUs, ls.RequestMemGB = req.CPUs, req.MemGB
+		}
+		p := e.Value.peaks
+		ls.NowCPUs, ls.NowMemGB = p.nowCPU, float64(p.nowMem)/(1<<30)
+		ls.PeakCPUs, ls.PeakMemGB = p.cpu, float64(p.mem)/(1<<30)
+		s.Leases = append(s.Leases, ls)
 	}
 	sort.Slice(s.Leases, func(i, j int) bool { return s.Leases[i].Since.Before(s.Leases[j].Since) })
 	s.Waiting, s.Reserves = r.holding()
 	s.Usage = r.usage.report()
+	s.RefusedHosts = r.refusedHostsLocked()
 	return s
 }
 
@@ -430,6 +559,13 @@ func (s Status) DrainLines(now time.Time) []string {
 	if s.DiskGate != "" {
 		out = append(out, "Disk: "+s.DiskGate+"; taking no new lease.")
 	}
+	if s.ToolCache.Bytes > 0 || s.ToolCache.Hits > 0 || s.ToolCache.Misses > 0 {
+		out = append(out, fmt.Sprintf("Terraform tool cache: %s, %d hit(s), %d miss(es).",
+			resources.FormatBytes(s.ToolCache.Bytes), s.ToolCache.Hits, s.ToolCache.Misses))
+	}
+	for _, h := range s.RefusedHosts {
+		out = append(out, fmt.Sprintf("Refused dependency fetch: %s, %d time(s) in the last 24h.", h.Host, h.Count))
+	}
 	if len(s.HostHistory) > 0 {
 		out = append(out, hostLine("Host", s.Host))
 		out = append(out, hostLine("  peak last hour", hostPeak(s.HostHistory)))
@@ -441,7 +577,7 @@ func (s Status) DrainLines(now time.Time) []string {
 		fmt.Fprintf(&b, "Leases: %d running:", len(s.Leases))
 		out = append(out, b.String())
 		for _, l := range s.Leases {
-			out = append(out, fmt.Sprintf("  %s  job %s  %s  for %s", l.LeaseID, l.JobID, l.Kind, now.Sub(l.Since).Round(time.Second)))
+			out = append(out, fmt.Sprintf("  %s  job %s  %s  for %s  %s", l.LeaseID, l.JobID, l.Kind, now.Sub(l.Since).Round(time.Second), l.resourceLine()))
 		}
 	}
 	return append(out, s.holdingLines(now)...)

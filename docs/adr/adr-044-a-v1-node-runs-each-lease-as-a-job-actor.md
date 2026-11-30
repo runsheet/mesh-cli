@@ -1213,6 +1213,19 @@ now runs the whole validation itself (`internal/nodev1/validatelease.go`).
 6. **Restarts.** No agent runs in a machine validation's pod, so it
    ends with the node's process: an upgrade hands it back rather than
    handing it off (`adoptability`).
+6a. **Under Mesh's body limit** (2026-11-26). Mesh refuses a finish
+   body over 1 MiB, and the first machine validation of runsheet's own
+   suites (about 9,500 passing unit tests plus e2e) listed every test
+   and lost its result that way. `tests` now lists only the failing and
+   timed-out tests; a passing one is counted in its suite's `passed` and
+   kept in run_suite's signed evidence, as runsheet's schema allows
+   (`tests` is optional). The result is bound to 512 KiB
+   (`boundFinish`): past it, `tests`, the triage's `failing_tests` and
+   `flaked` are halved in turn and the note says how many names were
+   left out; `green`, `candidate`, `suites` and `evidence` are never
+   cut. Every finish the node sends, a session's too, is held under the
+   limit at the last step (`withinBodyLimit`): its `tests`, then its
+   `coverage`, are left out rather than the finish refused.
 7. **A red's diagnosis.** A green, a conflict and a reuse make no model
    call. A red's result is frozen the moment the node has written it;
    then exactly one session — the kind's own harness, on its ladder's
@@ -1240,7 +1253,11 @@ now runs the whole validation itself (`internal/nodev1/validatelease.go`).
 `TestAMachineValidationIsNotAdoptable`,
 `TestARedIsDiagnosedByOneSessionThatCannotChangeIt`,
 `TestARedWhoseDiagnosisFailsFinishesAsTheNodeMadeIt` and
-`TestNoValidateDiagnosisStartsNoSession` (internal/nodev1) cover it.
+`TestNoValidateDiagnosisStartsNoSession`,
+`TestATenThousandTestValidationFinishesUnderTheBodyLimit`,
+`TestBoundFinishCutsFailingTestsWithAMarker` and
+`TestWithinBodyLimitLeavesOutTestsThenCoverage` (internal/nodev1) cover
+it.
 
 ## Amendment, 2026-11-25: an adopted lease serves apply_onto again
 
@@ -1297,3 +1314,78 @@ nodev1 tests use (`newFakeGitHub`), starts the node's relay server
 itself (since `mintLease` does not run `Run`), adopts the hand-off, and
 calls `apply_onto` over the adopted lease's node socket, asserting the
 answer carries `sha`, `tree` and `evidence_id`.
+
+## Amendment, 2026-11-25: a lease's request is learned from its kind's peak history
+
+Goal `a-job-is-sized-by-request-and-limit`. Peaks by kind (the amendment
+above) showed most leases of a kind use far less than its declared
+resources: holding the declared figure for every lease of a kind books
+room the scheduler never gives back, the same waiting room a kind's
+leases rarely need. A lease's declared resources, from its brief, stay
+its hard cap — what the sandbox limits its containers to — but what the
+node holds of its own scheduler for it, its request, is learned from
+that kind's measured peaks once there are enough to trust.
+
+1. **`learnedRequest`** (`internal/nodev1/learnedrequest.go`) is a
+   kind's request: its declared resources until `minMeasuredForLearning`
+   (20) of its leases have a measured peak (usage.go); then CPUs at the
+   measured 75th percentile and memory at the measured 95th percentile
+   plus `requestHeadroom` (25%) — CPU is only throttled past its
+   request, never killed, so its 75th percentile alone needs no
+   headroom; memory past its request is reclaimed, but a hard overrun
+   is killed, so its request keeps some room past the worst seen.
+   Neither ever goes above the kind's declared resources (its hard cap)
+   or below `requestFloorCPUs`/`requestFloorMemGB` (0.25 cpus, 0.5 GB),
+   however a kind's peaks run. `Runtime.leaseRequest` reads it from
+   `usageBook.kindPercentiles`, and `leaseAsk` holds it of the
+   scheduler in place of the brief's declared resources (`askOf`'s
+   figure before this amendment); `limitsOf(b.Resources)`, the
+   sandbox's own cap on the lease's containers, is unchanged either
+   way, so a lease that outgrows its learned request is only throttled
+   or reclaimed by its own hard cap, never cut off at the request.
+2. **`mesh node status` reports it.** Each running lease's line now
+   carries its limit (the declared resources), its request (learned or
+   declared), and its containers' latest reading and peak so far
+   (`now`, `peak`; `LeaseStatus`'s `LimitCPUs`/`LimitMemGB`,
+   `RequestCPUs`/`RequestMemGB`, `NowCPUs`/`NowMemGB`,
+   `PeakCPUs`/`PeakMemGB`), so a learned request can be read against
+   what a lease is actually using. node.log gets a line the moment a
+   lease's learned request first differs from its declared resources.
+
+`TestLearnedRequestFromPeakHistory`, `TestLearnedRequestFallsBackWithFewMeasuredLeases`,
+`TestLearnedRequestNeverAboveLimitOrBelowFloor` and
+`TestStatusLeaseLineReportsLimitRequestNowAndPeak` (internal/nodev1)
+cover it.
+
+## Amendment, 2026-11-26: v1.admit_on chooses what a lease is admitted on
+
+This is item 3 of goal `a-job-is-sized-by-request-and-limit`. Item 2 taught
+the node a request for each kind, learned from its measured peaks. Its merge
+also made every lease's own hold that learned request, for CPU and memory,
+on every node, with no switch. This amendment puts that behind a setting
+and narrows it to CPU for now.
+
+1. **`v1.admit_on`** in node.yaml, or `mesh node run --admit-on`, takes one
+   of two values. `declared`, the default, admits a lease on its brief's
+   declared resources, as every node did before item 2. `requests` admits
+   a lease's CPU on its kind's learned request. Its memory stays admitted
+   on the declared size, since memory headroom is goal
+   `a-jobs-memory-limit-keeps-burst-headroom`. Any other value refuses to
+   start the node.
+2. **The hard cap is unchanged.** Either way, a lease's sandbox limit
+   stays its declared size, so a build admitted on a 1-cpu request may
+   still burst to its declared 12 when CPU is free. Its cpu.weight still
+   follows its priority, as item 4 set it.
+3. **The reserves keep their floor.** The validation reserve and its
+   person share are room in the scheduler, so an ask counts against them
+   in whatever units it was sized. A validation admitted on its request
+   draws the reserve first, exactly as a declared one does.
+4. **`mesh node status` shows each lease's limit, request, now and peak**
+   whatever the setting, so a person can compare them before turning
+   `requests` on. Turning it on is that person's call.
+
+`TestAdmitOnRequestsSumsRequests` covers the requests side: 48 CPUs admit at
+least 40 builds requesting 1 CPU with a limit of 12, and a 9-CPU request then
+waits. `TestAdmitOnDeclaredSumsDeclaredSizes` covers the default: the same
+room admits 12 builds declared at 4. `TestReadAdmitOn` covers the setting
+itself. All three are in internal/nodev1.

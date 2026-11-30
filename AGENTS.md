@@ -48,7 +48,16 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
   `internal/jobresult`'s) serves it, and `push.go`, `handback.go`,
   `progress.go`, `stopsuite.go`, `runsuite.go` and `applyonto.go` are its
   siblings — the node's own tools (`push`, `hand_back`, `progress`,
-  `run_suite`, `apply_onto`) a job session calls directly. A kind whose
+  `run_suite`, `apply_onto`) a job session calls directly. `push` to
+  the job's own `push_to` (never another ref) first strips any
+  `Co-Authored-By: Claude <noreply@anthropic.com>` trailer from the
+  commits not yet on the remote (`trailer.go`), keeping every tree,
+  author, committer and other trailer, so only a rewritten commit's sha
+  and its descendants' change; it fails open (a merge, a new branch, a
+  git error push unchanged), notes `trailer_removed` in its answer only
+  when it rewrote something, and counts the day's strips in
+  `node.trailers` (`RunState.NoteTrailerStripped`) for `mesh node
+  status`. A kind whose
   finish is the tool runs on the brief's `guidance` first, then the
   job's facts, with no built-in per-kind role text: the five
   v0 prompts this bullet once described (`BuildPrompt`, `EvaluatePrompt`,
@@ -97,6 +106,23 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
   stall watch had a running test to follow, so `internal/nodev1/causes.go`
   ends the lease a hand-back, cause `tool_unavailable`, rather than
   report it to the session as a red step.
+  A step whose own output names a module proxy, a package registry or
+  a tool registry refusing its fetch — `proxy.golang.org`,
+  `sum.golang.org`, `registry.npmjs.org`, `registry.terraform.io`,
+  `releases.hashicorp.com` or `checkpoint-api.hashicorp.com` named
+  alongside the refusal's own words (`Forbidden`, `Unauthorized`, a
+  401/403/407, or the relay's own "egress refused") — is never the
+  change under test: `validate.ClassifyDependencyFetchRefusal`
+  (`depfetch.go`) reads a failed step's combined output for it the way
+  `EnvironmentKindOf` reads a credential or an image-pull refusal, and
+  `run.go` sets `Class` to `ClassInfrastructure` and `Reason` to the
+  host it names, unless the supervisor already classified the step
+  (`flaky`, a stop) first. `mesh node status` counts each host a
+  validation's own step named refused this way in the last 24 hours
+  (`nodev1.Status.RefusedHosts`, `noteRefusedFetch`/
+  `refusedHostsLocked` in `drain.go`); a host that stops recurring
+  simply falls off the list the next time `Status` is read, nothing
+  marks the moment it ages out.
 - `internal/latchkey/` + `internal/auth/token.go`: the machine
   credential — Latchkey's device flow, the rotating refresh grant, and
   the `~/.mesh/token` that holds either shape behind one `TokenSource`
@@ -292,6 +318,41 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
     account tracking read either harness the same way; see
     `docs/event-format.md` for the event types and fields each side
     carries, and what Codex has no equivalent for.
+  - `internal/nodev1/cachemount.go`: every lease's pod opens onto a
+    warm cache (`leaseCacheMounts`, called from `podsession.go`'s
+    `openLeasePod`, wave 0, not gated behind the actor flag). A
+    tenant's GOMODCACHE, npm cache, pnpm store and Terraform plugin
+    cache (`toolcache.go`) are each one overlay whose read-only lower
+    is that tenant's own shared cache (`internal/nodev1/cache.go`'s
+    `TenantCache`) and whose upper and work dirs are this lease's own,
+    under its job directory, so two leases of the same tenant running
+    at once never race each other's writes and no mount or env of one
+    lease ever names another lease's or another tenant's path. The Go
+    build cache (GOCACHE, `buildCacheDir`) is the one exception to
+    that overlay scheme: it holds only bytes that are identical
+    whichever tenant's lease produced them — a Go module's build
+    output is content-addressed — so it alone needs no per-tenant
+    isolation and no promotion step, and is instead one plain
+    read-write mount, made once, shared unmodified by every tenant's
+    every lease. A Terraform plugin cache entry is not
+    content-addressed this way — it is keyed only by provider
+    namespace/type/version/platform, a public, guessable path, not a
+    hash of its own bytes — so sharing it the way GOCACHE is shared
+    would let one tenant's lease plant a package at that known path
+    for another tenant's later lease to silently trust and run; it
+    gets gomod/npm/pnpm's per-tenant overlay and
+    `TenantCache.PromoteAll` promotion step instead.
+    `leaseToolCacheMounts` also points the lease at a generated
+    Terraform CLI config, one per tenant (`TF_CLI_CONFIG_FILE`), that
+    sets `plugin_cache_dir` to that tenant's own cache dir,
+    `disable_checkpoint` and
+    `plugin_cache_may_break_dependency_lock_file`
+    (`CHECKPOINT_DISABLE` backing the checkpoint flag up for a
+    `terraform` binary that reads the environment before its config)
+    — safe only because the cache a lease trusts this way is its own
+    tenant's alone; `mesh node status` and `nodev1.Status.ToolCache`
+    report every tenant's Terraform cache dirs' combined byte size and
+    this node's lifetime hit/miss count.
   - `internal/actor`: a lease's own job actor (wave 3) — states
     taken → preparing → running → reporting → releasing → done,
     persisted as `actor.json` in the lease's own job directory;
@@ -390,7 +451,10 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
 - Tests that render the context index or the prompts assert exact rows
   and lines; update them with the change, not around it.
 - A commit's only Co-Authored-By trailer is the paired person the node
-  sets; a session adds none of its own.
+  sets; a session adds none of its own. The node does not trust that it
+  didn't: the push tool strips a Claude trailer from anything it pushes
+  to `push_to` (above), a second layer behind adr-024's commit hook,
+  which a v1 session never runs.
 - **Release path** (adr-002, amendment `node-releases-on-merge`): a
   merge to main touching `cmd/`, `internal/`, `images/node/`, `go.mod`
   or `go.sum` is tagged by `release-on-merge.yml`

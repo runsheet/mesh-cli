@@ -57,6 +57,10 @@ type Runtime struct {
 	// a-v1-node-reserves-room-for-validations-and-sizes-its-reserves-from-use
 	// P1). None keeps no reserve.
 	ValidationKinds []string
+	// AdmitOn is what a lease's own hold of the scheduler asks for
+	// (v1.admit_on, admiton.go): AdmitOnDeclared ("" too) its brief's
+	// declared resources, AdmitOnRequests its learned CPU request.
+	AdmitOn string
 	// Meter reads the running containers' cgroups for each lease's CPU
 	// and memory peaks (usage.go; P3 of the same goal); nil reads none,
 	// and the node still counts its leases by kind.
@@ -232,10 +236,11 @@ type Runtime struct {
 	// looks (15 s) and reconciles (a minute).
 	SupervisorMode supervisor.Mode
 	// TenantCache, set, is the node's per-tenant GOMODCACHE/npm/pnpm
-	// cache (cache.go, goal a-v1-lease-starts-from-a-warm-cache item 1):
-	// a lease's pod gets its tenant's as a read-only overlay, this
-	// lease's own writes landing in its own upper dir, never another
-	// lease's (cachemount.go, item 2). Nil defaults to
+	// and Terraform plugin cache (cache.go, goal
+	// a-v1-lease-starts-from-a-warm-cache item 1): a lease's pod gets
+	// its tenant's as a read-only overlay, this lease's own writes
+	// landing in its own upper dir, never another lease's or another
+	// tenant's (cachemount.go, item 2; toolcache.go). Nil defaults to
 	// NewTenantCache(WorkRoot, CacheConfig{}) at first use.
 	TenantCache *TenantCache
 	// BuildCache is the node's one Go build cache (GOCACHE), mounted
@@ -263,6 +268,11 @@ type Runtime struct {
 	// heartbeat, as a lease starts or ends, and as the node drains: the
 	// command leaves it for `mesh node status`.
 	OnStatus func(Status)
+	// OnTrailerStripped, when set, hears how many commits a lease's push
+	// tool stripped a Claude co-author trailer from
+	// (nodetools.Push.OnTrailerStripped): the command counts them for
+	// `mesh node status`.
+	OnTrailerStripped func(n int)
 	// DrainTick is how often a drain with a wait looks whether it is up
 	// (a second when zero).
 	DrainTick      time.Duration
@@ -429,6 +439,21 @@ type Runtime struct {
 	// the-warm-cache-mounts-on-the-nodes-podman).
 	cacheMountProbed bool
 	cacheMountOff    bool
+	// toolCacheHits and toolCacheMisses are leaseToolCacheMounts' own
+	// lifetime count (toolcache.go, Status's ToolCache): a lease whose
+	// pod opens against its tenant's already warm Terraform plugin
+	// cache bumps toolCacheHits, one opening against an empty or
+	// not-yet-made cache bumps toolCacheMisses.
+	toolCacheHits   int
+	toolCacheMisses int
+	// refusedHosts are the dependency fetches a machine validation's own
+	// steps named refused (validatelease.go's refusedFetchHosts,
+	// noteRefusedFetch), each with when (r.clock()); Status's
+	// RefusedHosts counts them for the last 24 hours alone, trimming
+	// anything older every time it is read (drain.go's
+	// refusedHostsLocked), so a host ages out silently rather than on
+	// its own timer.
+	refusedHosts []refusedHostEvent
 	// drained closes when the node drains, waking a take or a wait for a
 	// slot; drainSince, drainReason and handBackAt are the drain as
 	// `mesh node status` shows it, askedDrain says the operator's drain

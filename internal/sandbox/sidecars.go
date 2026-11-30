@@ -15,9 +15,6 @@ import (
 // check (node.yaml sandbox.service_timeout).
 const DefaultServiceTimeout = 120 * time.Second
 
-// SidecarPids is each sidecar's process cap.
-const SidecarPids = 1024
-
 // ServicesFileName is the file under the session's HOME that lists its
 // services, for the agent and its tests to read ($HOME/.mesh-services).
 const ServicesFileName = ".mesh-services"
@@ -140,7 +137,11 @@ func (s *Session) Start(ctx context.Context, services []Service, timeout time.Du
 		if svc.Refused {
 			continue
 		}
-		spec := SidecarSpec{Name: svc.Name, Image: svc.Image, Env: sortedEnv(svc.Env), Command: tunedCommand(svc, limits), Limits: limits, Tmpfs: s.sb.Config.tmpfsFor(svc, limits)}
+		l := limits
+		if svc.Pids > 0 {
+			l.Pids = svc.Pids
+		}
+		spec := SidecarSpec{Name: svc.Name, Image: svc.Image, Env: sortedEnv(svc.Env), Command: tunedCommand(svc, l), Limits: l, Tmpfs: s.sb.Config.tmpfsFor(svc, l)}
 		if err := s.sb.Runtime.AddSidecar(ctx, pod, spec); err != nil {
 			if ctx.Err() != nil {
 				return sts, ctx.Err()
@@ -237,12 +238,14 @@ func (s *Session) waitHealthy(ctx context.Context, pod Pod, svc Service, bound t
 }
 
 // SplitLimits is each of n sidecars' share of the services' budget:
-// the CPUs and the memory divided evenly, and SidecarPids each.
+// the CPUs and the memory divided evenly, and budget.Pids — the node's
+// sandbox.services_pids — each, not divided (a service's own pids:
+// replaces it, Session.Start).
 func SplitLimits(budget Limits, n int) Limits {
 	if n <= 1 {
 		n = 1
 	}
-	l := Limits{Pids: SidecarPids}
+	l := Limits{Pids: budget.Pids}
 	if budget.CPUs > 0 {
 		l.CPUs = budget.CPUs / float64(n)
 	}

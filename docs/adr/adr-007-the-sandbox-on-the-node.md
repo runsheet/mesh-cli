@@ -45,7 +45,7 @@ implementing it that the spec leaves open or that differ in detail.
   other variable stays a bare `--env NAME` read from podman's
   environment (`podmanEnv`).
 - **node.yaml keys are flat**: `sandbox.{mode, cpus, memory, pids,
-  services_cpus, services_memory, registries, image, service_timeout}` rather than the
+  services_cpus, services_memory, services_pids, registries, image, service_timeout}` rather than the
   spec's nested `limits {…}` / `services_budget {…}`; `sandbox: off`
   alone is the mode.
 - **The mode.** `off` never asks the runtime. Left out, it follows the
@@ -130,10 +130,12 @@ implementing it that the spec leaves open or that differ in detail.
   store is the image cache; pruning is later), nothing mounted, env by
   name, `--name <pod>-<service>`. The services budget
   (`services_cpus`, `services_memory`) is split evenly between the
-  sidecars, each also capped at 1024 processes. Known databases' data
-  stays in the container's own layer (no tmpfs yet); it goes with the
-  pod. A sidecar listens on its declared *container* port: nothing is
-  published on the host.
+  sidecars; its process cap (`services_pids`, default 8192) is each
+  sidecar's as-is, not divided — a services.yml service's own `pids:`
+  replaces it for that sidecar alone, asking for more or fewer. Known
+  databases' data stays in the container's own layer (no tmpfs yet); it
+  goes with the pod. A sidecar listens on its declared *container*
+  port: nothing is published on the host.
 - **Health checks.** The declared `--health-cmd` runs in the sidecar
   (`podman exec <c> sh -c …`, a leading `CMD-SHELL` dropped); with none,
   a TCP connect to the first port from a short-lived node-image

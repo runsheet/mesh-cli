@@ -427,6 +427,90 @@ func (s RunState) CacheCounts() (CacheCounts, bool) {
 	return c, true
 }
 
+// TrailerCountsPath is the day's count of commits the push tool stripped
+// a Claude Co-Authored-By trailer from (nodetools.Push's
+// OnTrailerStripped): node.trailers, outliving the process like
+// node.cache, so `mesh node status` reads it.
+func (s RunState) TrailerCountsPath() string { return filepath.Join(s.Dir, "node.trailers") }
+
+// TrailerCounts is how many commits had the trailer stripped on Day
+// (UTC, 2006-01-02).
+type TrailerCounts struct {
+	Day      string `json:"day"`
+	Stripped int    `json:"stripped"`
+}
+
+// WriteTrailerCounts leaves the counts for `mesh node status`, atomic
+// like WriteCacheCounts.
+func (s RunState) WriteTrailerCounts(c TrailerCounts) error {
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(s.Dir, filepath.Base(s.TrailerCountsPath())+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, err = f.Write(append(data, '\n'))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(tmp, 0o600)
+	}
+	if err == nil {
+		err = os.Rename(tmp, s.TrailerCountsPath())
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
+}
+
+// TrailerCounts reads what WriteTrailerCounts left; false when nothing
+// is there or it cannot be read.
+func (s RunState) TrailerCounts() (TrailerCounts, bool) {
+	data, err := os.ReadFile(s.TrailerCountsPath())
+	if err != nil {
+		return TrailerCounts{}, false
+	}
+	var c TrailerCounts
+	if json.Unmarshal(data, &c) != nil {
+		return TrailerCounts{}, false
+	}
+	return c, true
+}
+
+var trailerCountsMu sync.Mutex
+
+// NoteTrailerStripped adds n to now's day's count, starting the count
+// afresh when the day left is an earlier one.
+func (s RunState) NoteTrailerStripped(now time.Time, n int) error {
+	trailerCountsMu.Lock()
+	defer trailerCountsMu.Unlock()
+	day := now.UTC().Format("2006-01-02")
+	c, _ := s.TrailerCounts()
+	if c.Day != day {
+		c = TrailerCounts{Day: day}
+	}
+	c.Stripped += n
+	return s.WriteTrailerCounts(c)
+}
+
+// TrailersToday is now's day's count, 0 when the count left is an
+// earlier day's or there is none.
+func (s RunState) TrailersToday(now time.Time) int {
+	c, ok := s.TrailerCounts()
+	if !ok || c.Day != now.UTC().Format("2006-01-02") {
+		return 0
+	}
+	return c.Stripped
+}
+
 // CacheSizePath is the last measured size of the node's cache root and
 // scratch root: node.cachesize (CacheTrim). Like node.cache it outlives
 // the process, so `mesh node status` still has the last reading — with
