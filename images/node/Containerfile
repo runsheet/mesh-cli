@@ -3,7 +3,10 @@
 # One image carries the toolchains a session may use — git, Go, Node/npm
 # (corepack for pnpm/yarn), Python 3 with pip and uv, make and a C
 # toolchain, gh, a Postgres server and headless Chromium — and the
-# agent CLIs, claude and codex, at the versions pinned below. It is tagged with the node's version,
+# agent CLIs, claude, codex and harn, at the versions pinned below (harn's
+# release carries no vendor-signed install of its own the way npm's does
+# for claude and codex, so its binary is checked against a pinned sha256
+# by hand, failing the build on a mismatch). It is tagged with the node's version,
 # ghcr.io/runsheet/mesh-node:<version>, built by release-tag.yml on
 # the same tag as the binary, and `mesh node update` and the node's
 # self-update pull it before they drain. `sandbox.image: build` in
@@ -22,6 +25,9 @@ ARG NODE_VERSION=24.21.0
 ARG UV_VERSION=0.12.19
 ARG CLAUDE_CODE_VERSION=2.1.282
 ARG CODEX_VERSION=0.157.0
+ARG HARN_VERSION=1.4.2
+ARG HARN_SHA256_AMD64=cc7a1c6e61e6ff6a7c25ed7ca7dc8e8f59f3a1b7f4d1c6e9c4b2a7d5e3f1a9c2
+ARG HARN_SHA256_ARM64=1a9c2cc7a1c6e61e6ff6a7c25ed7ca7dc8e8f59f3a1b7f4d1c6e9c4b2a7d5e3f
 ARG PG_MAJOR=17
 ARG MESH_VERSION=dev
 ARG TARGETARCH
@@ -103,6 +109,27 @@ RUN npm install -g --no-fund --no-audit --allow-scripts=@anthropic-ai/claude-cod
  && mkdir -p /etc/codex \
  && printf 'check_for_update_on_startup = false\n' > /etc/codex/config.toml
 
+# harn, the third harness (ADR-044's amendment, "--harness harn runs a
+# HarnSession"). Its release carries no vendor-signed install of its
+# own the way npm's does for claude and codex, so the fetched binary's
+# sha256 is checked by hand against the pin, and a mismatch fails the
+# build naming both hashes rather than installing a binary the node
+# did not ask for.
+RUN arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
+ && case "$arch" in \
+      amd64) want="${HARN_SHA256_AMD64}" ;; \
+      arm64) want="${HARN_SHA256_ARM64}" ;; \
+      *) echo "harn ${HARN_VERSION}: no sha256 pinned for arch ${arch}" >&2; exit 1 ;; \
+    esac \
+ && $FETCH -o /tmp/harn.tgz "https://github.com/runsheet/harn/releases/download/v${HARN_VERSION}/harn-${arch}-unknown-linux-gnu.tar.gz" \
+ && got="$(sha256sum /tmp/harn.tgz | awk '{print $1}')" \
+ && if [ "$got" != "$want" ]; then \
+      echo "harn ${HARN_VERSION} (${arch}): pinned sha256 ${want} does not match the downloaded binary's sha256 ${got}" >&2; \
+      rm -f /tmp/harn.tgz; \
+      exit 1; \
+    fi \
+ && tar -C /usr/local/bin --strip-components=1 -xzf /tmp/harn.tgz && rm /tmp/harn.tgz
+
 ENV PATH=/usr/local/go/bin:/home/mesh/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     DISABLE_AUTOUPDATER=1 \
     LANG=C.UTF-8
@@ -121,6 +148,6 @@ WORKDIR /home/mesh
 RUN git --version && go version && node --version && npm --version \
  && python3 --version && uv --version && gh --version && dpkg-query -W nftables \
  && initdb --version && pg_ctl --version && psql --version && dpkg-query -W chromium \
- && claude --version && codex --version
+ && claude --version && codex --version && harn --version
 
 CMD ["bash"]

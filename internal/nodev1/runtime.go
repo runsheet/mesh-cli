@@ -113,6 +113,10 @@ type Runtime struct {
 	// HarnessRoutesPath is node.yaml, whose v1.harness_routes the node
 	// reads again before every take (harnessroute.go); "" sets none.
 	HarnessRoutesPath string
+	// HarnPin is the harn binary's version and checksum this node
+	// trusts (harnessroute.go); nil, or either field blank, refuses
+	// every harn lease at claim, naming that no harn pin is configured.
+	HarnPin *HarnPin
 	// LatchkeyHTTP reaches Latchkey for a lease's session tokens and git
 	// tokens; a plain client when nil.
 	LatchkeyHTTP *http.Client

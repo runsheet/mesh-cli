@@ -167,6 +167,7 @@ func TestAHarnGoalJobRunsInItsPod(t *testing.T) {
 	}
 	sess := &HarnSession{PodBinary: self, Logf: t.Logf, Version: "harn-1.4.2", StallAfter: 300 * time.Millisecond}
 	g, sb := actorRig(t, sess)
+	g.rt.HarnPin = &HarnPin{Version: "1.4.2", SHA256: strings.Repeat("a", 64)}
 	g.rt.Pods = &sandbox.Sandbox{Runtime: sb, Logf: t.Logf, Config: sandbox.Config{
 		Image:          "mesh-node:test",
 		Limits:         sandbox.Limits{CPUs: 2, Memory: "6g", Pids: 4096},

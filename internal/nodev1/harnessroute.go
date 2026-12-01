@@ -284,13 +284,38 @@ func (e *harnessError) Error() string { return e.harness + ": " + e.why }
 
 func (e *harnessError) Unwrap() error { return e.wrapped }
 
+// HarnPin is the harn binary this node trusts: its version and sha256
+// checksum, matching the pin the node image installs it under
+// (images/node/Containerfile, docs/adr/adr-007-the-sandbox-on-the-node.md).
+// Unlike claude and codex, which carry their own vendor-signed install
+// (DISABLE_AUTOUPDATER, a pinned npm version) a node already trusts,
+// harn has no such guard of its own; a node with no pin configured, or
+// one missing either field, refuses every harn lease at claim
+// (sessionFor) rather than run whatever "harn" its PATH resolves to.
+type HarnPin struct {
+	Version string
+	SHA256  string
+}
+
+// set is whether p names both a version and a checksum.
+func (p *HarnPin) set() bool {
+	return p != nil && p.Version != "" && p.SHA256 != ""
+}
+
 // sessionFor is the session a lease runs on: the harness its brief
 // names, out of the node's registry, or the node's own session when the
 // registry is empty, the brief names no harness or names the node's
 // own. A routed lease whose harness is outside its route, or that this
-// node has no session for, is a harnessError.
+// node has no session for, is a harnessError. A harn lease on a node
+// with no harn pin configured (HarnPin) is a harnessError too, before
+// its route is even considered: an unpinned node runs no harn lease at
+// all, routed or not.
 func (r *Runtime) sessionFor(b *meshapi.Brief) (Session, error) {
 	name := b.Harness.Name
+	if name == HarnessHarn && !r.HarnPin.set() {
+		return nil, &harnessError{harness: name, cause: meshapi.CauseCannotRun,
+			why: "no harn pin is configured: this node has no version/checksum pin for harn, so it will not run one"}
+	}
 	route, routed := routeFor(r.harnessRoutes(), b.Kind, b.Tenant, briefRepo(b))
 	if name == "" || name == "none" {
 		return r.Session, nil
