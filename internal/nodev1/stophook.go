@@ -1,6 +1,7 @@
 package nodev1
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -432,7 +433,9 @@ func (r *Runtime) openStopGate(b *meshapi.Brief, sock string, fin *finishCapture
 	// a session that gave the job back with hand_back owes no finish
 	ended := func() bool { return fin.finished() || hb.asked() != nil }
 	g := &stopGate{finishTool: owed, max: n, finished: ended, learned: fin.learnedAlready,
-		token: randomToken(), checkpoint: rec.Checkpoint}
+		token: randomToken(), checkpoint: func(ctx context.Context, head, workRef, sessionRef string) error {
+			return rec.Checkpoint(ctx, head, workRef, sessionRef, cmp.Or(b.Harness.Name, HarnessClaudeCode))
+		}}
 	if len(b.EvidenceRequired) > 0 {
 		g.owed = func() []owedTool {
 			if hb.asked() != nil {
