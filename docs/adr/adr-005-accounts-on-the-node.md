@@ -1492,3 +1492,59 @@ not allowed on this node; active and allowed untouched),
 `gatewaytest.Fake`: `TestTickWithdrawsADisabledCredential`,
 `TestTickWithdrawsACredentialNotAllowedOnThisNode`,
 `TestTickFallsBackToTheClaimReadWhenCredentialsAreRefused`.
+
+## Amendment — 2026-12-01 (goal a-deploy-is-claimed-on-any-tenant-model-account-with-room): deploy is a finishing kind too, and `accountToFinish` is code, not prose
+
+Until now "evaluations and rebases finish work already built, which
+pacing never held back" ("Which account", above) and the item
+2 amendment's "the paced-subscription fallback of `accountToFinish`
+(evaluations and rebases)" named `accountToFinish` only in prose: it
+was a `*Loop` method (`internal/node/loop.go`, before the v0 Loop's
+deletion, goal `the-v0-node-is-removed-from-mesh-cli`) entangled in the
+Loop's own claim bookkeeping (`withAccount`, `spendable`, `waiting`,
+`unserved`), gone with it. **Deploy — a v1 job kind
+(`internal/nodev1`, ADR-044) with no build of its own to hold
+pacing back from — is a third finishing kind beside evaluate and
+rebase**, and the choice they share is now a pure function,
+`AccountToFinish(now, accounts, readings, cfg, priority)
+(AccountConfig, bool)` (`internal/node/select.go`, beside
+`ChooseAccount`): accounts and readings are parameters, never a
+package-level store, so a tenant's choice can never reach another
+tenant's accounts — `AccountToFinish` declares no package-level
+`[]AccountConfig`, nor does anything else in the package (guarded by
+`TestAccountToFinishNeverCrossesTenant`'s AST check, which fails the
+build the day one is added).
+
+**The rule**, unchanged from the prose above: by the spending order
+for its priority first (`ChooseAccount`, `workWaits` false — a
+finishing session does not by itself make an api account worth
+spending for normal or low priority, only urgent and high reach one
+this way, exactly as a build does); failing that, a subscription
+serving the priority — never an api account — as if the priority were
+pressing, so a normal evaluation, rebase or deploy still lands on a
+paced subscription rather than wait for its reset. A stopped account
+still takes neither path.
+
+**Deploy spans both harnesses.** A deploy has no adapter of its own —
+unlike a build, an evaluation or a rebase, which run a particular
+harness's session — so the `accounts` `AccountToFinish` is handed for
+a deploy offer may mix Claude and Codex `AccountConfig`s in one call,
+and it picks whichever family has room first by the same rule, with
+no adapter filter: `TestAccountToFinishDeployAcrossHarnesses` claims on
+the Codex account when the Claude subscription is stopped and the
+Codex one is not.
+
+**Nothing calls it yet.** `internal/node`'s Loop, Evaluator, Rebaser,
+Planner and Director that `accountToFinish` once served are deleted
+(goal `the-v0-node-is-removed-from-mesh-cli`); `mesh node run`'s v1
+runtime does its own account and capacity bookkeeping outside this
+package (`internal/scheduler`, `internal/resources`; ADR-044) and does
+not yet call `AccountToFinish` for a deploy lease. This amendment is
+the pure choice, proved by its own tests
+(`TestAccountToFinishDeployAcrossHarnesses`,
+`TestAccountToFinishDeployAPIOnlyUrgentHigh`,
+`TestAccountToFinishNeverCrossesTenant`); wiring a v1 deploy lease's
+account choice to it is a later item's, as `internal/node`'s other
+unreferenced leftovers (the quartermaster, scratch, rebase-worktree and
+second-opinion helpers; see the mesh-cli AGENTS.md) are each either
+deleted or given a caller by a later item.
