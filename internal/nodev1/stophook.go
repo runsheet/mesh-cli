@@ -2,6 +2,8 @@ package nodev1
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +54,22 @@ const DefaultStopRefusals = 3
 // stopHookTimeoutS bounds one run of the hook, as claude reads it.
 const stopHookTimeoutS = 30
 
+// VerdictSocketEnv and CheckpointSocketEnv name the gate's own socket
+// (stopSocketName) in a harn pod's environment — the hook settings a
+// Claude Code session reads from --settings instead, a harness with no
+// hook mechanism of its own dials directly. JobTokenEnv is the
+// relay-supplied, lease-scoped bearer the gate's /checkpoint route
+// requires (checked, never a signing key or other long-lived
+// credential); LeaseGenerationEnv is the lease's own generation
+// (Brief.LeaseN), carried for a harness to quote back on its own
+// checkpoint and finish calls.
+const (
+	VerdictSocketEnv    = "MESH_VERDICT_SOCKET"
+	CheckpointSocketEnv = "MESH_CHECKPOINT_SOCKET"
+	JobTokenEnv         = "MESH_JOB_TOKEN"
+	LeaseGenerationEnv  = "MESH_LEASE_GENERATION"
+)
+
 // stopGate is one lease's answer to its session's Stop hook.
 type stopGate struct {
 	// finishTool and learningsTool are as the session names them
@@ -65,6 +83,15 @@ type stopGate struct {
 	// has no record of and its finish does not waive (owedEvidence),
 	// each with the finish fields that would waive it; nil owes none.
 	owed func() []owedTool
+
+	// token is the bearer a pod must present to /checkpoint
+	// (JobTokenEnv); minted once the gate opens, never written anywhere
+	// but this process's memory and the pod's own environment.
+	token string
+	// checkpoint, set, is the lease's own Recorder.Checkpoint, called by
+	// /checkpoint on a harn pod's own checkpoint post; nil (or a nil
+	// Recorder bound to it) answers every checkpoint call as a no-op.
+	checkpoint func(ctx context.Context, head, workRef, sessionRef string) error
 
 	mu       sync.Mutex
 	refusals int
@@ -235,6 +262,7 @@ func (g *stopGate) open(dir string) error {
 
 // handler answers POST /stop: the gate's own socket's, and the lease's
 // socket's when the relay is a sidecar that forwards the hook to it.
+// POST /checkpoint is a harn pod's own, bearer-checked (JobTokenEnv).
 func (g *stopGate) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {
@@ -242,7 +270,76 @@ func (g *stopGate) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(g.decide())
 	})
+	mux.HandleFunc("POST /checkpoint", g.handleCheckpoint)
 	return mux
+}
+
+// checkpointRequest is a harn pod's own checkpoint post: its pushed
+// head, the work and session refs the lease's recorder checkpoints
+// (nodetools.Recorder.Checkpoint).
+type checkpointRequest struct {
+	Head       string `json:"head"`
+	WorkRef    string `json:"work_ref"`
+	SessionRef string `json:"session_ref"`
+}
+
+// handleCheckpoint answers /checkpoint: refused with no reason to the
+// pod's own filesystem or environment beyond JobTokenEnv, so a wrong or
+// missing bearer never tells an attacker which lease it tried.
+func (g *stopGate) handleCheckpoint(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if g.token == "" || r.Header.Get("Authorization") != "Bearer "+g.token {
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "refused: the wrong job token"})
+		return
+	}
+	var req checkpointRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil || req.Head == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "a checkpoint needs its head"})
+		return
+	}
+	if g.checkpoint == nil {
+		_ = json.NewEncoder(w).Encode(map[string]string{})
+		return
+	}
+	if err := g.checkpoint(r.Context(), req.Head, req.WorkRef, req.SessionRef); err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{})
+}
+
+// randomToken is a fresh, lease-scoped bearer for /checkpoint
+// (JobTokenEnv): never a signing key or other long-lived credential,
+// minted once per gate and held only in this process's memory and the
+// pod's own environment.
+func randomToken() string {
+	b := make([]byte, 20)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(b)
+}
+
+// leaseAddrEnv is a harn pod's own env (lease.go passes gate only for
+// HarnSession, never claude-code or codex, which already reach the
+// gate through the settings hook and the proxied node tools wired
+// above, and never carry a token-shaped variable): the gate's verdict
+// and checkpoint addresses (its one socket, serving both routes), the
+// job token /checkpoint requires, and the lease's own generation. nil
+// without a gate.
+func (g *stopGate) leaseAddrEnv(leaseGen int) []string {
+	if g == nil {
+		return nil
+	}
+	return []string{
+		VerdictSocketEnv + "=" + g.path,
+		CheckpointSocketEnv + "=" + g.path,
+		JobTokenEnv + "=" + g.token,
+		LeaseGenerationEnv + "=" + strconv.Itoa(leaseGen),
+	}
 }
 
 // close stops serving and removes the socket.
@@ -334,7 +431,8 @@ func (r *Runtime) openStopGate(b *meshapi.Brief, sock string, fin *finishCapture
 	}
 	// a session that gave the job back with hand_back owes no finish
 	ended := func() bool { return fin.finished() || hb.asked() != nil }
-	g := &stopGate{finishTool: owed, max: n, finished: ended, learned: fin.learnedAlready}
+	g := &stopGate{finishTool: owed, max: n, finished: ended, learned: fin.learnedAlready,
+		token: randomToken(), checkpoint: rec.Checkpoint}
 	if len(b.EvidenceRequired) > 0 {
 		g.owed = func() []owedTool {
 			if hb.asked() != nil {

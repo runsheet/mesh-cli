@@ -831,3 +831,83 @@ would catch a dropped `claude --version`/`codex --version`; the same
 file's build with `HARN_SHA256_AMD64`/`HARN_SHA256_ARM64` overridden to
 a value that does not match harn's real release is the manual proof of
 the image's own checksum failure, naming both hashes.
+
+## Amendment 2026-12-01: a harn pod gets its lease addresses with no signing key
+
+Goal `a-node-runs-a-harn-goal-job`, item 3. Claude Code reaches the
+node's finish-enforcement gate (`stopGate`, `stophook.go`) through a
+Stop hook in its own `--settings`, and reaches `push`/`run_suite`/etc.
+through the proxied node-tools MCP shim (`podServers`); codex the
+same. `HarnSession` (`harnsession.go`) has no hook mechanism and no
+MCP client of its own — it only ever carries whatever `SessionSpec.Env`
+hands it — so a harn pod needs the gate's addresses named directly in
+its environment, to dial itself, with nothing long-lived in reach if
+it is ever read off the pod (a leaked bearer costs one lease; a leaked
+signing key costs every lease the node ever signs again).
+
+- **The gate gets a second route and a bearer of its own**
+  (`stophook.go`). `stopGate` now carries `token` (`randomToken`, 20
+  random bytes, hex) and `checkpoint` (`nodetools.Recorder.Checkpoint`,
+  bound — nil-safely — by `openStopGate`), and its `handler()` serves
+  `POST /checkpoint` beside the existing `POST /stop`, on the same
+  socket: `handleCheckpoint` refuses anything but `Bearer <token>`
+  with 401 and a reason that names no lease, decodes a `head` (and the
+  work and session refs `nodetools.Recorder.Checkpoint` takes), and
+  calls `checkpoint`, answering its error or `{}`. `/stop` is
+  untouched — no bearer, same behaviour as before this amendment —
+  since Claude's and codex's hook already reaches it with nothing
+  to check.
+- **Four env vars, one gate** (`stophook.go`'s `VerdictSocketEnv`,
+  `CheckpointSocketEnv`, `JobTokenEnv`, `LeaseGenerationEnv`; `(*stopGate).leaseAddrEnv`).
+  The gate's one socket serves both routes, so `MESH_VERDICT_SOCKET`
+  and `MESH_CHECKPOINT_SOCKET` name the same path; `MESH_JOB_TOKEN` is
+  the gate's own `token`; `MESH_LEASE_GENERATION` is the brief's
+  `LeaseN`, carried for a harn pod to quote back on its own checkpoint
+  and (eventually) finish calls. `leaseAddrEnv` answers nil without a
+  gate, as a thread or a kind with no finish tool has none.
+- **Wired for harn alone** (`lease.go`, `podsession.go`). `(*leasePod).run`
+  takes the lease's `gate` and `leaseGen` and appends `leaseAddrEnv`'s
+  four lines to the pod's `vars` unconditionally; the one caller
+  (`lease.go`) passes the lease's real gate only when the lease's own
+  session is a `*HarnSession` (a type assertion on the `Session`
+  `sessionFor` already built), nil otherwise — claude-code and codex
+  reach the same gate through their own hook and shim already, and
+  never gain a token-shaped variable they have no use for. (A relay
+  sidecar's harn pod is not wired this way yet: `g.path` is a
+  node-host unix socket unreachable from inside a sidecar pod, which
+  has no mounted proxy directory to carry it; that pod would need
+  `bridgeBase()`-rooted HTTP addresses and a matching `/checkpoint`
+  forward in `internal/relaysidecar`'s `Node`/`Sidecar`, alongside the
+  existing `/stop` one — left for whenever a harn lease's relay is
+  first a sidecar rather than a plain pod.)
+- **No signing key in the pod, before or after this amendment**
+  (`tools.go`). `Runtime.SigningKey` is read only by `recorderFor`,
+  building the lease's `nodetools.Recorder`/`nodetools.Signer` in the
+  node's own process; neither this amendment nor anything before it
+  ever places it, or any other long-lived credential, in a pod's
+  environment or filesystem — a harn pod's own checkpoint reaches the
+  node's recorder over the gate's socket, never the key that signs its
+  evidence.
+- **Sizing needed nothing new**: `mesh node status`'s lease line
+  (`learnedrequest.go`, `usage.go`) already keys a running lease's
+  limit, request, now and peak on the brief's `Kind` and `Resources`
+  alone, never its harness, so a harn job's line was already reported
+  the same way a claude-code or codex job's is.
+
+### Tests
+
+`internal/nodev1/harnsession_test.go`'s `TestAHarnPodHoldsNoKey`: a
+harn lease whose brief names the node's own result tool (never a
+product finish call, as a harn kind does) captures the fake harn
+process's own `os.Environ()` and asserts `MESH_LEASE_GENERATION`,
+`MESH_VERDICT_SOCKET` and `MESH_CHECKPOINT_SOCKET` (the same socket)
+and `MESH_JOB_TOKEN` are all present, that none of the node's own
+signing key or any credential-shaped variable is, and — dialing the
+checkpoint socket itself, once with its own token and once with a
+wrong one — that the right token's checkpoint reaches Mesh
+(`g.fake.Calls("checkpoints")`, head, generation and lease all
+correct) while the wrong one is refused 401 before ever reaching it.
+`internal/nodev1/learnedrequest_test.go`'s
+`TestStatusLeaseLineSizesAHarnJobTheSameWay`: `TestStatusLeaseLineReportsLimitRequestNowAndPeak`'s
+same case, on a brief naming `harness.harn`, reports the identical
+limit, request, now and peak.
