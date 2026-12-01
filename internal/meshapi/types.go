@@ -954,6 +954,10 @@ func (e *Escalation) UnmarshalJSON(b []byte) error {
 // named one), this node's mesh-cli version, the image its pod ran on
 // (empty when the lease ran unsandboxed) and the node tools its brief
 // named (goal a-mesh-job-reports-its-harness-model-and-route-at-finish).
+// Generation is the lease's own take-count (Brief.LeaseN): a finish
+// behind the lease's current generation is another session's, already
+// superseded, and Mesh refuses it stale_generation (GenerationRefused)
+// rather than take it over a later lease's own finish.
 type FinishRequest struct {
 	Result         json.RawMessage `json:"result"`
 	SessionRef     string          `json:"session_ref,omitempty"`
@@ -965,6 +969,20 @@ type FinishRequest struct {
 	MeshCLIVersion string          `json:"mesh_cli_version,omitempty"`
 	ImageDigest    string          `json:"image_digest,omitempty"`
 	Tools          []string        `json:"tools,omitempty"`
+	Generation     int             `json:"generation,omitempty"`
+}
+
+// CheckpointRequest is POST /v1/leases/{id}/checkpoints: a build
+// session's own checkpoint after a push it made — the head it pushed,
+// the ref it pushed to, the session that pushed it, and the lease's own
+// generation (Brief.LeaseN), so a checkpoint from a generation the node
+// no longer holds is refused stale_generation rather than accepted over
+// a later lease's.
+type CheckpointRequest struct {
+	Head       string `json:"head"`
+	WorkRef    string `json:"work_ref"`
+	SessionRef string `json:"session_ref,omitempty"`
+	Generation int    `json:"generation"`
 }
 
 // FailRequest is POST /v1/leases/{id}/fail: a work failure, which ends

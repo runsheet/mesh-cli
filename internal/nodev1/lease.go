@@ -554,7 +554,8 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 	if machine {
 		toolLadder = nil
 	}
-	tools, rec := r.nodeTools(b, grant, workspace, tokens, toolLadder, mb, suites, pusher, clock, tb, tnt.Tainted)
+	liveSession := &sessionRefNote{}
+	tools, rec := r.nodeTools(b, grant, workspace, tokens, toolLadder, mb, suites, pusher, clock, tb, tnt.Tainted, liveSession.get)
 	if lp != nil {
 		// a required service dying mid-lease names itself and stops
 		// the lease's own open suite lanes, never the lease (watchPod,
@@ -704,6 +705,7 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 		OnEvent: func(ev harness.Event) {
 			r.touch(b.LeaseID)
 			r.readAccount(account.ref(), ev)
+			liveSession.set(ev.SessionID)
 		},
 		Pod:   pod,
 		InPod: inPod,
@@ -1190,7 +1192,12 @@ func (r *Runtime) report(id string, b *meshapi.Brief, o outcome) (end actor.End)
 		Result: result, SessionRef: o.result.SessionID, Evidence: o.evidence,
 		Harness: cmp.Or(o.harness, "claude-code"), HarnessVersion: o.harnessVersion, Model: o.model,
 		Route: o.route, MeshCLIVersion: r.Node.Version, ImageDigest: r.imageDigestOf(ctx), Tools: b.NodeTools,
+		Generation: b.LeaseN,
 	})
+	if meshapi.GenerationRefused(err) {
+		r.logf("nodev1: lease %s: finish refused: generation %d is no longer the lease's; not retried", id, b.LeaseN)
+		return actor.End{Report: actor.ReportFinish, Reason: err.Error()}
+	}
 	if err != nil {
 		r.logf("nodev1: lease %s: finish: %v", id, err)
 		return actor.End{Report: actor.ReportFinish, Reason: err.Error()}

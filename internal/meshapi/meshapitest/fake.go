@@ -44,6 +44,10 @@ type Fake struct {
 	// when not 0, the lease still live: a Mesh older than a cause
 	// (account_refused) answers 422.
 	RefuseHandBack func(req meshapi.HandBackRequest) int
+	// RefuseFinish, set, refuses a lease's finish with its status when
+	// not 0, the lease still live: a finish naming a generation Mesh no
+	// longer holds the lease at answers 409 meshapi.StaleGeneration.
+	RefuseFinish func(req meshapi.FinishRequest) int
 	// RefuseProvider, set, refuses a usage report that names provider
 	// 400, as a Mesh that does not take the field yet does.
 	RefuseProvider bool
@@ -87,7 +91,7 @@ type fakeLease struct {
 
 // Call is one request the fake answered.
 type Call struct {
-	Route   string // register, connect, drain, heartbeat, take, renew, session, evidence, access, usage, progress, security, finish, fail, hand-back, no-longer-needed, blob
+	Route   string // register, connect, drain, heartbeat, take, renew, session, evidence, access, usage, progress, security, finish, fail, hand-back, no-longer-needed, blob, checkpoints
 	LeaseID string
 	Auth    string
 	Body    json.RawMessage
@@ -512,6 +516,14 @@ func (f *Fake) lease(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if route == "finish" && f.RefuseFinish != nil {
+		var fin meshapi.FinishRequest
+		json.Unmarshal(body, &fin)
+		if status := f.RefuseFinish(fin); status != 0 {
+			writeErr(w, status, meshapi.StaleGeneration, "the lease is no longer at that generation")
+			return
+		}
+	}
 	switch route {
 	case "renew":
 		f.mu.Lock()
@@ -575,6 +587,8 @@ func (f *Fake) lease(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case "access":
+		w.WriteHeader(http.StatusNoContent)
+	case "checkpoints":
 		w.WriteHeader(http.StatusNoContent)
 	case "progress":
 		// the lease's newest note, counted as Mesh's LeaseProgress counts

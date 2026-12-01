@@ -343,6 +343,10 @@ type evidenceMesh struct {
 
 func (m *evidenceMesh) PutBlob(context.Context, string, []byte) error { return nil }
 
+func (m *evidenceMesh) Checkpoint(context.Context, string, meshapi.CheckpointRequest) error {
+	return nil
+}
+
 func (m *evidenceMesh) Evidence(_ context.Context, _ string, recs []meshapi.EvidencePost) (*meshapi.EvidenceResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

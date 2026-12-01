@@ -167,11 +167,20 @@ func newFakeRekor(t *testing.T) *fakeRekor {
 // record by its statement's digest as Mesh does (wrongID names them
 // otherwise).
 type fakeMesh struct {
-	mu      sync.Mutex
-	blobs   map[string][]byte
-	records []meshapi.EvidencePost
-	order   []string
-	wrongID bool
+	mu          sync.Mutex
+	blobs       map[string][]byte
+	records     []meshapi.EvidencePost
+	checkpoints []meshapi.CheckpointRequest
+	order       []string
+	wrongID     bool
+}
+
+func (m *fakeMesh) Checkpoint(_ context.Context, _ string, req meshapi.CheckpointRequest) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.checkpoints = append(m.checkpoints, req)
+	m.order = append(m.order, "checkpoint")
+	return nil
 }
 
 func (m *fakeMesh) PutBlob(_ context.Context, digest string, data []byte) error {

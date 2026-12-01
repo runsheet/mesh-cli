@@ -524,3 +524,84 @@ func TestRemoteHeadRefusesAURLRewrite(t *testing.T) {
 		t.Fatalf("remoteHead with a rewritten origin = %q, %v; want a refusal naming the rewrite", got, err)
 	}
 }
+
+// A build checkpoints after each push it makes (goal "a build session
+// checkpoints after each push and carries its lease generation"): the
+// head it pushed, the ref it pushed to, the session that pushed it, and
+// the lease's own generation, on every call.
+func TestABuildChecksPointsAfterEachPush(t *testing.T) {
+	var heads []string
+	sess := &stubSession{calls: []string{"conform/submit"}, result: SessionResult{SessionID: "sess-checkpoint", Text: "pushed"}}
+	sess.inspect = func(spec SessionSpec) {
+		ctx := context.Background()
+		// the live session ref, as the harness's stream carries it with
+		// its first event, before any tool call reaches the node
+		spec.OnEvent(harness.Event{SessionID: "sess-checkpoint"})
+		sessionGit(spec.Workspace, "checkout", "-q", "-b", "work")
+		heads = append(heads, commitIn(t, spec.Workspace, "one"))
+		if text, refused, err := callTool(ctx, spec.Servers[NodeToolsServer], PushTool, map[string]any{"ref": "mesh/j-1"}); err != nil || refused {
+			t.Fatalf("first push: refused=%v %s %v", refused, text, err)
+		}
+		heads = append(heads, commitIn(t, spec.Workspace, "two"))
+		if text, refused, err := callTool(ctx, spec.Servers[NodeToolsServer], PushTool, map[string]any{"ref": "mesh/j-1"}); err != nil || refused {
+			t.Fatalf("second push: refused=%v %s %v", refused, text, err)
+		}
+	}
+	g := newRig(t, sess)
+	job := g.offer(t, writeBrief)
+	if err := run(t, g, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	lease := g.fake.LeaseOf(job)
+	if g.fake.Ended(lease) != "finish" {
+		t.Fatalf("lease %s ended %q", lease, g.fake.Ended(lease))
+	}
+	if len(heads) != 2 {
+		t.Fatalf("%d commits pushed, want 2", len(heads))
+	}
+
+	calls := g.fake.Calls("checkpoints")
+	if len(calls) != 2 {
+		t.Fatalf("%d checkpoints recorded, want 2: %+v", len(calls), calls)
+	}
+	for i, c := range calls {
+		var req meshapi.CheckpointRequest
+		if err := json.Unmarshal(c.Body, &req); err != nil {
+			t.Fatalf("checkpoint %d: %v", i, err)
+		}
+		if req.Head != heads[i] || req.WorkRef != "refs/heads/mesh/j-1" || req.SessionRef != "sess-checkpoint" || req.Generation != 1 {
+			t.Errorf("checkpoint %d = %+v, want head %s, work ref refs/heads/mesh/j-1, session ref sess-checkpoint, generation 1", i, req, heads[i])
+		}
+		if c.LeaseID != lease {
+			t.Errorf("checkpoint %d names lease %q, want %s", i, c.LeaseID, lease)
+		}
+	}
+}
+
+// A finish refused for an old generation stops the lease at once: Mesh
+// refuses stale_generation when the lease was retaken since the finish's
+// own generation, and the node does not retry the call.
+func TestAFinishRefusedForAnOldGenerationIsNotRetried(t *testing.T) {
+	sess := &stubSession{calls: []string{"conform/submit"}, result: SessionResult{SessionID: "sess-stale"}}
+	g := newRig(t, sess)
+	g.fake.RefuseFinish = func(req meshapi.FinishRequest) int { return http.StatusConflict }
+	job := g.offer(t, writeBrief)
+	// Once mode answers nil whatever a lease's own finish did (runtime.go);
+	// what proves the call was not retried is that it reaches Mesh once.
+	if err := run(t, g, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	lease := g.fake.LeaseOf(job)
+	if g.fake.Ended(lease) != "" {
+		t.Fatalf("lease %s ended %q; a refused finish never ends the lease at Mesh", lease, g.fake.Ended(lease))
+	}
+	calls := g.fake.Calls("finish")
+	if len(calls) != 1 {
+		t.Fatalf("%d finish calls, want 1: the session stops at once and the call is not retried", len(calls))
+	}
+	var req meshapi.FinishRequest
+	json.Unmarshal(calls[0].Body, &req)
+	if req.Generation != 1 {
+		t.Errorf("the finish named generation %d, want 1", req.Generation)
+	}
+}
