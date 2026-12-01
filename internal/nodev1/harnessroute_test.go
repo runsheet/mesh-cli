@@ -220,6 +220,59 @@ func TestALeaseIsHandedBackNamingItsHarness(t *testing.T) {
 	}
 }
 
+// A harn job offered to a node whose config has no harn version/
+// checksum pin (Runtime.HarnPin), or an incomplete one, is refused at
+// claim: handed back cannot_run before any session runs, naming that
+// no harn pin is configured. The same lease on a node whose pin is set
+// runs as any other harness's does.
+func TestAHarnJobWithoutAPinIsRefused(t *testing.T) {
+	for _, pin := range []*HarnPin{nil, {Version: "1.4.2"}, {SHA256: strings.Repeat("a", 64)}} {
+		harn := finishingSession("harn-1")
+		g := newRig(t, harn)
+		g.rt.Node.Harnesses = []string{HarnessHarn}
+		g.rt.Sessions = map[string]Session{HarnessHarn: harn}
+		g.rt.HarnPin = pin
+
+		job := g.offer(t, func(b *meshapi.Brief) { b.Kind = "runsheet/build"; b.Harness.Name = HarnessHarn })
+		if err := run(t, g, context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		lease := g.fake.LeaseOf(job)
+		if got := g.fake.Ended(lease); got != "hand-back" {
+			t.Fatalf("pin %+v: the lease ended %q, want hand-back", pin, got)
+		}
+		var hb meshapi.HandBackRequest
+		json.Unmarshal(g.fake.Calls("hand-back")[0].Body, &hb)
+		if hb.Cause != meshapi.CauseCannotRun {
+			t.Fatalf("pin %+v: handed back %q (%s), want %q", pin, hb.Cause, hb.Reason, meshapi.CauseCannotRun)
+		}
+		if !strings.Contains(hb.Reason, "no harn pin is configured") {
+			t.Fatalf("pin %+v: the reason %q does not name the missing pin", pin, hb.Reason)
+		}
+		if len(harn.specs) != 0 {
+			t.Fatalf("pin %+v: a lease handed back before its session ran %d sessions", pin, len(harn.specs))
+		}
+	}
+
+	// parity: the same lease on a node whose pin is set runs as any
+	// other harness's does
+	harn := finishingSession("harn-1")
+	g := newRig(t, harn)
+	g.rt.Node.Harnesses = []string{HarnessHarn}
+	g.rt.Sessions = map[string]Session{HarnessHarn: harn}
+	g.rt.HarnPin = &HarnPin{Version: "1.4.2", SHA256: strings.Repeat("a", 64)}
+	job := g.offer(t, func(b *meshapi.Brief) { b.Kind = "runsheet/build"; b.Harness.Name = HarnessHarn })
+	if err := run(t, g, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.fake.Ended(g.fake.LeaseOf(job)); got != "finish" {
+		t.Fatalf("with a pin set, the lease ended %q, hand-backs %s", got, g.fake.Calls("hand-back"))
+	}
+	if len(harn.specs) != 1 {
+		t.Fatalf("with a pin set, %d sessions ran, want 1", len(harn.specs))
+	}
+}
+
 // A finished lease's usage report carries its provenance: the harness
 // its session ran on, the model provider (the account's vendor) and the
 // model — a Codex lease on an openai account names codex, openai and its
