@@ -1424,3 +1424,42 @@ whole finish body for every form `canary.go` registers):
 The finish's `result` itself is the session's own value and is not
 redacted here; only the fail and hand-back reasons pass through
 `Runtime.redact`.
+
+## Amendment, 2026-12-01: --harness harn runs a HarnSession
+
+Goal `a-node-runs-a-harn-goal-job`. A third harness, harn, speaks the
+same stream-json wire protocol as `claude -p` — stream-json in and out,
+a control request for `set_model` and `interrupt`, a result event
+ending each turn — so it runs beside `claude-code` and `codex` on the
+same lease, pod and provenance machinery this ADR and ADR-011's
+amendment of 2026-11-24 already give both of them, with no third kind
+of lease loop:
+
+- **The adapter.** `internal/nodev1.HarnSession` (`harnsession.go`) is
+  a `harn -p` session on `internal/harness/session`'s own stream-json
+  transport, the same one `ClaudeSession` runs on: its `Binary` (on
+  PATH) and `PodBinary` (the node image's `harn`, InPod) mirror
+  `ClaudeSession`'s and `CodexSession`'s, and its `StallAfter` escalates
+  a quiet turn exactly as `ClaudeSession.StallAfter` does, interrupting
+  the turn in flight before moving the ladder's model.
+- **Registration.** `--harness harn` (`nodeRunSessionOf`,
+  `internal/commands/noderun.go`) constructs it, `Version` carrying
+  `harnessBinaryVersion("harn")` as `claude`'s and `codex`'s already
+  do; `nodeRunSessions` holds a `HarnSession` beside the node's own
+  `--harness` session, for a lease a route sends to it, exactly as it
+  already holds the other two. `HarnessHarn = "harn"` (`harnessroute.go`)
+  is a route's third valid harness beside `claude-code`, `codex` and
+  `either` — `either` still expands only to `claude-code` and `codex`,
+  never Mesh's implicit choice between harn and another.
+- **Provenance.** The 2026-11-30 amendment's `harness`, `harness_version`
+  and `image_digest` finish fields are the lease's own outcome and
+  `HarnSession.Version`, whichever harness ran it; "harn" is now one
+  more value of `harness`, not a new field.
+- **The test.** `TestAHarnGoalJobRunsInItsPod` (`harnsession_test.go`)
+  runs a stand-in harn, pinned by `HarnSession.Version` and the pod
+  image's digest (`Runtime.ImageDigestOf`), in its own sandboxed pod
+  exactly as `TestASandboxedRoutedLeaseFinishesWithItsProvenance` runs
+  a stand-in claude: `HarnSession` reads its events, usage and finish
+  over the stream protocol, and the lease's own stall escalation sends
+  an interrupt that reaches the running harn process before it moves
+  the ladder's model and carries the turn on.

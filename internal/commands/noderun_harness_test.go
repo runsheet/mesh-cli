@@ -7,21 +7,25 @@ import (
 )
 
 // TestNodeRunHarness: --harness codex registers Harnesses:[codex] and
-// constructs a CodexSession; --harness claude-code (or the flag
+// constructs a CodexSession; --harness harn registers Harnesses:[harn]
+// and constructs a HarnSession; --harness claude-code (or the flag
 // omitted) is unchanged; an unrecognised value is refused before any
-// session runs (ADR-044's amendment, "--harness codex").
+// session runs (ADR-044's amendment, "--harness codex", and its "--harness
+// harn" amendment).
 func TestNodeRunHarness(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		kind  string
 		want  []string
 		codex bool
+		harn  bool
 		bad   bool
 	}{
-		{"default", "", []string{"claude-code"}, false, false},
-		{"claude-code", "claude-code", []string{"claude-code"}, false, false},
-		{"codex", "codex", []string{"codex"}, true, false},
-		{"unrecognised", "gpt-5", nil, false, true},
+		{"default", "", []string{"claude-code"}, false, false, false},
+		{"claude-code", "claude-code", []string{"claude-code"}, false, false, false},
+		{"codex", "codex", []string{"codex"}, true, false, false},
+		{"harn", "harn", []string{"harn"}, false, true, false},
+		{"unrecognised", "gpt-5", nil, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			harnesses, sess, err := nodeRunSessionOf(tc.kind, false, nil, nil)
@@ -41,7 +45,11 @@ func TestNodeRunHarness(t *testing.T) {
 			if isCodex != tc.codex {
 				t.Errorf("--harness %q: codex session = %v, want %v", tc.kind, isCodex, tc.codex)
 			}
-			if !tc.codex {
+			_, isHarn := sess.(*nodev1.HarnSession)
+			if isHarn != tc.harn {
+				t.Errorf("--harness %q: harn session = %v, want %v", tc.kind, isHarn, tc.harn)
+			}
+			if !tc.codex && !tc.harn {
 				if _, ok := sess.(*nodev1.ClaudeSession); !ok {
 					t.Errorf("--harness %q: session is %T, want *nodev1.ClaudeSession", tc.kind, sess)
 				}
@@ -86,6 +94,9 @@ func TestNodeRunHarnessRegistry(t *testing.T) {
 		}
 		if _, ok := reg["claude-code"].(*nodev1.ClaudeSession); !ok {
 			t.Fatalf("--harness %s: the registry's claude-code session is %T", own, reg["claude-code"])
+		}
+		if _, ok := reg["harn"].(*nodev1.HarnSession); !ok {
+			t.Fatalf("--harness %s: the registry's harn session is %T", own, reg["harn"])
 		}
 	}
 	if got := nodeRunRegistered([]string{"claude-code"}, nil); len(got) != 1 || got[0] != "claude-code" {

@@ -268,8 +268,8 @@ func TestALeaseResultCarriesItsHarness(t *testing.T) {
 }
 
 // Routes are read whole: a route with no kind, a harness outside
-// claude-code, codex and either, or both a tenant and a repo refuses the
-// list; the most specific route that matches a lease wins.
+// claude-code, codex, harn and either, or both a tenant and a repo
+// refuses the list; the most specific route that matches a lease wins.
 func TestHarnessRoutesReadAndMatch(t *testing.T) {
 	cfg := filepath.Join(t.TempDir(), "node.yaml")
 	for _, bad := range []string{
@@ -282,7 +282,7 @@ func TestHarnessRoutesReadAndMatch(t *testing.T) {
 			t.Fatalf("%q was read", bad)
 		}
 	}
-	writeRoutes(t, cfg, "    - {kind: '*', harness: either}\n    - {kind: runsheet/build, harness: codex}\n    - {kind: build, tenant: Acme, harness: claude-code}\n    - {kind: build, repo: acme/fixture, harness: either}\n")
+	writeRoutes(t, cfg, "    - {kind: '*', harness: either}\n    - {kind: runsheet/build, harness: codex}\n    - {kind: build, tenant: Acme, harness: claude-code}\n    - {kind: build, repo: acme/fixture, harness: either}\n    - {kind: evaluate, tenant: grapevine, harness: harn}\n")
 	routes, err := ReadHarnessRoutes(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -292,6 +292,7 @@ func TestHarnessRoutesReadAndMatch(t *testing.T) {
 		{"build", "acme", "acme/other", "claude-code"},
 		{"build", "grapevine", "", "codex"},
 		{"evaluate", "acme", "acme/fixture", "either"},
+		{"evaluate", "grapevine", "", "harn"},
 	} {
 		h, ok := routeFor(routes, c.kind, c.tenant, c.repo)
 		if !ok || h.Harness != c.want {

@@ -492,8 +492,11 @@ func (p nodeRunMachineProbe) Read() (nodev1.MachineReading, error) {
 // Harnesses the node registers with Mesh (ADR-044's amendment,
 // "--harness codex"). claude-code, the default, is unchanged
 // (internal/nodev1.ClaudeSession); codex is internal/nodev1.CodexSession,
-// a streaming `codex app-server` session. An unrecognised value is
-// refused here, before the registration or any session runs.
+// a streaming `codex app-server` session; harn is
+// internal/nodev1.HarnSession, a streaming `harn -p` session on the same
+// stream-json wire protocol as claude-code (ADR-044's amendment, "--harness
+// harn"). An unrecognised value is refused here, before the registration
+// or any session runs.
 func nodeRunSessionOf(kind string, unattended bool, stderr io.Writer, logf func(string, ...any)) ([]string, nodev1.Session, error) {
 	switch kind {
 	case "", "claude-code":
@@ -504,8 +507,14 @@ func nodeRunSessionOf(kind string, unattended bool, stderr io.Writer, logf func(
 		return []string{"claude-code"}, sess, nil
 	case "codex":
 		return []string{"codex"}, &nodev1.CodexSession{Stderr: stderr, Logf: logf, Version: harnessBinaryVersion("codex")}, nil
+	case "harn":
+		sess := &nodev1.HarnSession{Stderr: stderr, Logf: logf, Version: harnessBinaryVersion("harn")}
+		if unattended {
+			sess.ExtraArgs = []string{"--dangerously-skip-permissions"}
+		}
+		return []string{"harn"}, sess, nil
 	default:
-		return nil, nil, fmt.Errorf("mesh node run: --harness must be claude-code or codex, not %q", kind)
+		return nil, nil, fmt.Errorf("mesh node run: --harness must be claude-code, codex or harn, not %q", kind)
 	}
 }
 
@@ -526,12 +535,13 @@ func harnessBinaryVersion(binary string) string {
 }
 
 // nodeRunSessions is the node's harness registry: the --harness
-// session under its own name, and a session of the other harness beside
-// it — the Codex app-server session (CodexSession) or claude -p
-// (ClaudeSession) — for the leases a harness route sends to it.
+// session under its own name, and a session of each other harness
+// beside it — the Codex app-server session (CodexSession), claude -p
+// (ClaudeSession) or harn -p (HarnSession) — for the leases a harness
+// route sends to it.
 func nodeRunSessions(own string, sess nodev1.Session, unattended bool, stderr io.Writer, logf func(string, ...any)) map[string]nodev1.Session {
 	out := map[string]nodev1.Session{own: sess}
-	for _, h := range []string{nodev1.HarnessClaudeCode, nodev1.HarnessCodex} {
+	for _, h := range []string{nodev1.HarnessClaudeCode, nodev1.HarnessCodex, nodev1.HarnessHarn} {
 		if _, ok := out[h]; ok {
 			continue
 		}
@@ -611,7 +621,7 @@ func init() {
 	f.StringVar(&nodeRunURL, "url", "", "Mesh's API (default $MESH_API_URL, else "+meshapi.DefaultURL+")")
 	f.StringVar(&nodeRunName, "name", "", "the node's name (default the hostname)")
 	f.StringVar(&nodeRunWorkRoot, "work-root", "", "where leases run (default ~/.mesh/v1)")
-	f.StringVar(&nodeRunHarness, "harness", "", "the session each lease runs and the harness the node registers: claude-code (default) or codex")
+	f.StringVar(&nodeRunHarness, "harness", "", "the session each lease runs and the harness the node registers: claude-code (default), codex or harn")
 	f.BoolVar(&nodeRunOnce, "once", false, "stop after the first lease ends")
 	f.BoolVar(&nodeRunUnattended, "unattended", false, "run sessions with --dangerously-skip-permissions (trusted machines only)")
 	f.Float64Var(&nodeRunCPUs, "cpus", 0, "CPUs offered (default all)")

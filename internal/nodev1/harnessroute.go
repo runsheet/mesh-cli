@@ -27,7 +27,7 @@ import (
 //
 // A route names a kind (its short name, or * for every kind), and
 // optionally a tenant or a repository (owner/name) it is held to, and
-// the harness: claude-code, codex, or either. The node reads the list
+// the harness: claude-code, codex, harn, or either. The node reads the list
 // again before every take (live, no restart) and sends it with the take;
 // Mesh places a routed job on the routed harness, and for either on the
 // first of the job's harnesses whose account has room. A lease Mesh
@@ -41,6 +41,9 @@ import (
 const (
 	HarnessClaudeCode = "claude-code"
 	HarnessCodex      = "codex"
+	// HarnessHarn is the stream-protocol harness HarnSession runs
+	// (harnsession.go), registered in noderun.go.
+	HarnessHarn = "harn"
 	// HarnessEither is a route's "whichever has an account with room".
 	HarnessEither = "either"
 )
@@ -48,6 +51,11 @@ const (
 // harnessesKnown are the harnesses a node runs, in Mesh's order of
 // preference for an either route when a kind names both.
 var harnessesKnown = []string{HarnessClaudeCode, HarnessCodex}
+
+// harnessesValid are the harnesses a route may name, beyond either:
+// harnessesKnown plus harn, which an either route does not expand into
+// (it is never Mesh's implicit choice between two accounts with room).
+var harnessesValid = append(slices.Clone(harnessesKnown), HarnessHarn)
 
 // HarnessRoute is one entry of node.yaml's v1.harness_routes.
 type HarnessRoute struct {
@@ -85,7 +93,7 @@ type nodeYAMLRoutes struct {
 
 // ReadHarnessRoutes reads node.yaml's v1.harness_routes: none when the
 // file does not exist or names none. A route with no kind, or a harness
-// other than claude-code, codex or either, refuses the whole list.
+// other than claude-code, codex, harn or either, refuses the whole list.
 func ReadHarnessRoutes(path string) ([]HarnessRoute, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -110,8 +118,8 @@ func ReadHarnessRoutes(path string) ([]HarnessRoute, error) {
 		if h.Tenant != "" && h.Repo != "" {
 			return nil, fmt.Errorf("node.yaml: v1.harness_routes[%d] names a tenant and a repo; a route is held to one", i)
 		}
-		if h.Harness != HarnessEither && !slices.Contains(harnessesKnown, h.Harness) {
-			return nil, fmt.Errorf("node.yaml: v1.harness_routes[%d]: harness must be claude-code, codex or either, not %q", i, h.Harness)
+		if h.Harness != HarnessEither && !slices.Contains(harnessesValid, h.Harness) {
+			return nil, fmt.Errorf("node.yaml: v1.harness_routes[%d]: harness must be claude-code, codex, harn or either, not %q", i, h.Harness)
 		}
 		out = append(out, h)
 	}
