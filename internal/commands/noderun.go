@@ -187,6 +187,11 @@ runs, and finish or hand back.`,
 			Session:              sess,
 			Sessions:             sessions,
 			HarnessRoutesPath:    capPath,
+			// the pin this binary's own embedded node image names for
+			// this machine's architecture (harnpin_image.go); nil, and
+			// every harn lease refused at claim, when the image names
+			// none for it
+			HarnPin: nodev1.HarnPinFromImage(),
 			// the session runs on the host here, so run_suite's steps
 			// may too; a sandboxed node never runs them there
 			HostSuites:          true,

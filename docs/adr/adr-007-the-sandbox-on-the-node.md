@@ -1,5 +1,5 @@
 ---
-summary: How mesh-cli implements mesh-specs ADR 007 — the node image carrying Postgres and headless Chromium beside Go, Node and Python (scripts/image-tools-check.sh run in it by TestImageToolsE2E), internal/sandbox's Runtime (Podman, a test Fake) runs claude in a per-session pod with two mounts, an allow-listed env passed to podman by name, node.yaml's flat sandbox keys (mode, cpus, memory, pids, services_cpus, services_memory, registries, image), a mode left out following `podman --version` while an explicit on fails closed at start, a limit kill (OOM, pids, the runtime's timeout backstop) released as the node's condition with the heartbeat's reason, service sidecars started and health-checked in the session's pod before the agent (a required one failing releases the claim, an optional one is a note), the node image (images/node/Containerfile, embedded) pulled for the new version before a self-update swaps or `mesh node update` drains — a failed pull an updateError with no drain and no swap, the pull on a registry credential the platform brokers (`nodeRegistryToken`) written to a temporary auth.json passed by --authfile and removed after, `sandbox.image: build` building it locally — the pod mapping the host user onto the image's declared user (`--userns keep-id:uid=<image uid>,gid=<image gid>`, 1000 when it declares none; podman 4.3 or later), a session's HOME, pod, containers and volumes removed on every way it ends — `Session.Close` sure of the HOME (RemoveAll, then u+w, then `podman unshare rm -rf`) and logging what it could not remove — and a node start sweeping (`sandbox.Sweep`) the mesh-home dirs no running container mounts, the mesh pods with no running container and the exited mesh containers an earlier process left, a sandboxed Outlive session's pod its unit — the agent run detached (`podman run -d`, streams on `<workdir>.session/` files), `state.json` naming the pod, container and HOME, the pod and HOME left standing when the node lets go, kept by the start-up sweep, and reattached by the adopting node, so a sandboxed node's self-update no longer drains — and, amended 2026-10-17, a Codex session (an evaluation, its preflight, the second opinion) in its own pod from the image's codex with the same two mounts, CODEX_HOME at `$HOME/.codex` inside the session HOME, the allow-listed env by name, the preflight run in that pod, and the evaluator built from the image on a sandboxed node, logged once at start; channel mode still not sandboxed.
+summary: How mesh-cli implements mesh-specs ADR 007 — the node image carrying Postgres and headless Chromium beside Go, Node and Python (scripts/image-tools-check.sh run in it by TestImageToolsE2E), internal/sandbox's Runtime (Podman, a test Fake) runs claude in a per-session pod with two mounts, an allow-listed env passed to podman by name, node.yaml's flat sandbox keys (mode, cpus, memory, pids, services_cpus, services_memory, registries, image), a mode left out following `podman --version` while an explicit on fails closed at start, a limit kill (OOM, pids, the runtime's timeout backstop) released as the node's condition with the heartbeat's reason, service sidecars started and health-checked in the session's pod before the agent (a required one failing releases the claim, an optional one is a note), the node image (images/node/Containerfile, embedded) pulled for the new version before a self-update swaps or `mesh node update` drains — a failed pull an updateError with no drain and no swap, the pull on a registry credential the platform brokers (`nodeRegistryToken`) written to a temporary auth.json passed by --authfile and removed after, `sandbox.image: build` building it locally — the pod mapping the host user onto the image's declared user (`--userns keep-id:uid=<image uid>,gid=<image gid>`, 1000 when it declares none; podman 4.3 or later), a session's HOME, pod, containers and volumes removed on every way it ends — `Session.Close` sure of the HOME (RemoveAll, then u+w, then `podman unshare rm -rf`) and logging what it could not remove — and a node start sweeping (`sandbox.Sweep`) the mesh-home dirs no running container mounts, the mesh pods with no running container and the exited mesh containers an earlier process left, a sandboxed Outlive session's pod its unit — the agent run detached (`podman run -d`, streams on `<workdir>.session/` files), `state.json` naming the pod, container and HOME, the pod and HOME left standing when the node lets go, kept by the start-up sweep, and reattached by the adopting node, so a sandboxed node's self-update no longer drains — and, amended 2026-10-17, a Codex session (an evaluation, its preflight, the second opinion) in its own pod from the image's codex with the same two mounts, CODEX_HOME at `$HOME/.codex` inside the session HOME, the allow-listed env by name, the preflight run in that pod, and the evaluator built from the image on a sandboxed node, logged once at start — and, amended 2026-12-01, harn pinned by version and sha256 checksum in the node image alongside claude and codex, a node with no pin configured refusing a harn lease at claim; channel mode still not sandboxed.
 status: accepted
 ---
 
@@ -81,13 +81,21 @@ implementing it that the spec leaves open or that differ in detail.
   toolchain, gh, nftables, ca-certificates, a Postgres server
   (`postgresql-17`, `initdb`/`pg_ctl`/`psql` in `/usr/local/bin`, no cluster made)
   and headless Chromium (Debian's `chromium`) — amended 2026-10-13,
-  below — and the claude and codex CLIs, each at a version pinned in
-  the file; a non-root user `mesh`;
-  no secret. Neither agent updates itself: the CLIs are root-owned
-  under `/usr/local`, `DISABLE_AUTOUPDATER=1` is in the image's ENV and
-  — since `--unsetenv-all` drops that — in the sandbox's own `BaseEnv`,
-  and `/etc/codex/config.toml` turns codex's update check off.
-  `release-tag.yml` pushes it per tag (mesh-cli ADR-002 amendment).
+  below — and the claude, codex and harn CLIs, each at a version
+  pinned in the file; a non-root user `mesh`;
+  no secret. Neither claude nor codex updates itself: the CLIs are
+  root-owned under `/usr/local`, `DISABLE_AUTOUPDATER=1` is in the
+  image's ENV and — since `--unsetenv-all` drops that — in the
+  sandbox's own `BaseEnv`, and `/etc/codex/config.toml` turns codex's
+  update check off. harn carries no such guard of its own — its
+  release is a bare tarball, not an npm package the registry's own
+  integrity check already covers — so the image checks its downloaded
+  binary's sha256 against `HARN_SHA256_AMD64`/`HARN_SHA256_ARM64` by
+  hand and fails the build on a mismatch, naming both the pinned and
+  the downloaded hash (amended 2026-12-01, below); the node runtime
+  carries the same pin as `Runtime.HarnPin` and refuses a harn lease at
+  claim when it is unset. `release-tag.yml` pushes it per tag (mesh-cli
+  ADR-002 amendment).
 - **Pull before the drain.** A self-update (`Loop.Image`) and `mesh
   node update` (`nodeUpdate.Image`) call `SandboxConfig.EnsureImage`
   for the *new* version once its release is verified and before they
@@ -772,3 +780,54 @@ lane, the service's sidecar ended on the `Fake` runtime at exit 1 with
 cap reached`, and the run's finished answer has the lane's step
 `stopped: true` with the same words in its `stop_reason`, while the
 lease itself is left running (not cancelled).
+
+## Amendment 2026-12-01: the node image pins harn by version and checksum
+
+Goal `a-node-runs-a-harn-goal-job`, item 2, following the 2026-12-01
+amendment of ADR-044 that gave `--harness harn` a `HarnSession`
+(`harnsession.go`) with nowhere in the node image for it to run:
+`HarnSession.PodBinary` expected a `harn` on the image's `PATH` that
+the image never installed, and nothing refused a lease routed to it
+on a node that could not run it. claude and codex each arrive with
+their own guard against running the wrong build — npm's own package
+integrity for the install, `DISABLE_AUTOUPDATER`/`check_for_update_on_startup`
+against drifting after it — that a bare downloaded tarball has none
+of, so harn gets a pin the image enforces by hand and the node
+runtime enforces again before it ever starts one:
+
+- **The image** (`images/node/Containerfile`). `ARG HARN_VERSION` and
+  a checksum per arch, `HARN_SHA256_AMD64`/`HARN_SHA256_ARM64`, beside
+  `CLAUDE_CODE_VERSION`/`CODEX_VERSION`. The install step fetches
+  `github.com/runsheet/harn`'s release tarball for the build's arch,
+  takes its sha256 by hand (`sha256sum`, there being no package
+  manager's own integrity check for a bare tarball the way npm already
+  gives claude and codex) and compares it with the pinned one before
+  unpacking it to `/usr/local/bin`: a match unpacks as uv's and node's
+  own steps already do; a mismatch fails the build with a line naming
+  the arch, the pinned sha256 and the one the download actually
+  hashed to, rather than installing a binary nobody asked for. The
+  final verification `RUN` — `claude --version && codex --version`
+  already — now runs `harn --version` beside them.
+- **The runtime** (`internal/nodev1/harnessroute.go`). `HarnPin{Version,
+  SHA256}` is `Runtime`'s own copy of the same pin, matching the
+  image's; `sessionFor` refuses a lease whose brief names `harn` at
+  once — before its route is even read, let alone a directory made or
+  a pod started — when `Runtime.HarnPin` is nil or either field is
+  blank, a `harnessError` (`cannot_run`) naming that no harn pin is
+  configured. A node whose pin is set runs a routed harn lease exactly
+  as it runs one on claude-code or codex.
+
+### Tests
+
+`internal/nodev1/harnessroute_test.go`'s `TestAHarnJobWithoutAPinIsRefused`:
+a harn lease offered to a node with `HarnPin` nil, or set with only a
+version or only a checksum, is handed back `cannot_run` before either
+session in the rig runs a turn, its reason containing "no harn pin is
+configured"; the same lease on a node whose `HarnPin` names both
+fields finishes as any other harness's lease does.
+`internal/sandbox/image_test.go`'s `TestContainerfileToolchains`,
+unchanged by this amendment, already reads the Containerfile whole and
+would catch a dropped `claude --version`/`codex --version`; the same
+file's build with `HARN_SHA256_AMD64`/`HARN_SHA256_ARM64` overridden to
+a value that does not match harn's real release is the manual proof of
+the image's own checksum failure, naming both hashes.
