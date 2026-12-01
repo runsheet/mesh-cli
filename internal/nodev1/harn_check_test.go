@@ -13,9 +13,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"projectmesh.io/mesh-cli/internal/mcptool"
 	"projectmesh.io/mesh-cli/internal/meshapi"
 	"projectmesh.io/mesh-cli/internal/nodetools"
+	"projectmesh.io/mesh-cli/internal/scheduler"
 	"projectmesh.io/mesh-cli/internal/sigstore"
 	"projectmesh.io/mesh-cli/internal/validate"
 )
@@ -250,4 +253,112 @@ func assertNoNeedleUnderDir(t *testing.T, dir string, needles [][]byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+const harnSlowValidateYML = "suites:\n  - name: slow\n    kind: unit\n    command: \"true\"\n"
+
+// blockingHarnRunner is a SuiteRunner for the "slow" suite: it names
+// itself on started the moment it is called, before it does anything
+// else, and then waits on release — a stand-in for a run_suite call
+// still going, so a test can hold the node's only room for as long as
+// it chooses before letting the check finish (as a success, its one
+// step passing).
+func blockingHarnRunner(id string, started chan<- string, release <-chan struct{}) nodetools.SuiteRunner {
+	return func(ctx context.Context, workspace string, steps []validate.Step, env []string) ([]validate.StepResult, error) {
+		started <- id
+		<-release
+		out := make([]validate.StepResult, len(steps))
+		for i, st := range steps {
+			out[i] = validate.StepResult{Name: st.Name, Command: st.Command, ExitCode: 0, TestsRun: 1, TestsPassed: 1}
+		}
+		return out, nil
+	}
+}
+
+// Two harn checks run through the same node never both run past the
+// room the node's scheduler holds: each draws its own allocation
+// (RunHarnChecksAdmitted), and the second — finding none left — waits
+// in the scheduler's own queue for the first's room to come back,
+// rather than running alongside it over the node's limit. This is the
+// same admission a validate lease's lanes already draw (admit.go), now
+// proven for harn's checks, and each check's own run_suite call still
+// answers its own evidence, exactly as the unadmitted bridge does
+// (TestMeshRunSuiteAnswersHarnCheckRunner): admission only gates when a
+// check starts, never what it answers.
+func TestMeshRunSuiteUnderAdmission(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".runsheet"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".runsheet", "validate.yml"), []byte(harnSlowValidateYML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mesh := &evidenceMesh{}
+	toolFor := func(run nodetools.SuiteRunner) mcptool.Tool {
+		rec := &nodetools.Recorder{
+			Lease:  nodetools.Lease{JobID: "job-1", LeaseID: "lease-1", LeaseN: 1, Product: "harn", Tenant: "anythink", NodeID: "node-1"},
+			Signer: &nodetools.Signer{NodeKey: key},
+			Mesh:   mesh,
+		}
+		return (&nodetools.RunSuite{Workspace: ws, Recorder: rec, Run: run}).Tool()
+	}
+
+	rt := &Runtime{Scheduler: scheduler.New(scheduler.Capacity{CPUs: 1})}
+
+	started := make(chan string, 2)
+	releaseA := make(chan struct{})
+	releaseB := make(chan struct{})
+	resA := make(chan []HarnCheckResult, 1)
+	resB := make(chan []HarnCheckResult, 1)
+
+	go func() {
+		resA <- rt.RunHarnChecksAdmitted(context.Background(), toolFor(blockingHarnRunner("a", started, releaseA)), []HarnCheck{{Name: "a-check", Suite: "slow"}})
+	}()
+	select {
+	case id := <-started:
+		if id != "a" {
+			t.Fatalf("got %s started first, want a-check's run", id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first check never started")
+	}
+
+	go func() {
+		resB <- rt.RunHarnChecksAdmitted(context.Background(), toolFor(blockingHarnRunner("b", started, releaseB)), []HarnCheck{{Name: "b-check", Suite: "slow"}})
+	}()
+	select {
+	case id := <-started:
+		t.Fatalf("the second check (%s) started while the first still held the node's only room", id)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(releaseA)
+	gotA := <-resA
+	if len(gotA) != 1 || gotA[0].Conclusion != HarnSuccess {
+		t.Fatalf("a-check: %+v, want one success", gotA)
+	}
+
+	select {
+	case id := <-started:
+		if id != "b" {
+			t.Fatalf("got %s started second, want b-check's run", id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second check never started once the first's room came back")
+	}
+	close(releaseB)
+	gotB := <-resB
+	if len(gotB) != 1 || gotB[0].Conclusion != HarnSuccess {
+		t.Fatalf("b-check: %+v, want one success", gotB)
+	}
+
+	if gotA[0].Evidence == "" || gotB[0].Evidence == "" || gotA[0].Evidence == gotB[0].Evidence {
+		t.Fatalf("each check's own run_suite call should answer its own evidence: a=%q b=%q", gotA[0].Evidence, gotB[0].Evidence)
+	}
+	verifyNodeSignedEvidence(t, mesh, key, gotA[0].Evidence)
+	verifyNodeSignedEvidence(t, mesh, key, gotB[0].Evidence)
 }
