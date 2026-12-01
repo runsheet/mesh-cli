@@ -103,6 +103,40 @@ func ChooseAccount(now time.Time, accounts []AccountConfig, readings map[string]
 	return best(subs, pacePaced) // only a pressing session keeps a paced one
 }
 
+// AccountToFinish picks the account for work that finishes something
+// already built — an evaluation, a rebase or a deploy — which pacing
+// never holds back the way it holds back a build (adr-005, "evaluations
+// and rebases finish work already built"; its amendment naming deploy a
+// finishing kind too): it is a pure function of accounts alone, the
+// same accounts slice ChooseAccount takes, never a package-level store,
+// so one tenant's choice can never read another's. accounts may span
+// adapters — a deploy, which has no adapter of its own, takes whichever
+// family (Claude, Codex) has room first.
+//
+//   - By the spending order first (ChooseAccount, workWaits false: a
+//     finishing session waiting on nothing already running does not by
+//     itself make an api account worth spending for normal or low
+//     priority — only urgent and high reach one this way, as for a
+//     build).
+//   - Failing that, a subscription serving the priority — never an api
+//     account — as if the priority were pressing (urgent or high), so a
+//     normal evaluation, rebase or deploy still lands on a paced
+//     subscription rather than wait for its reset.
+//   - A stopped account still takes neither path. ok is false when
+//     nothing fits: the work waits.
+func AccountToFinish(now time.Time, accounts []AccountConfig, readings map[string]harness.RateLimit, cfg LimitsConfig, priority string) (AccountConfig, bool) {
+	if a, ok := ChooseAccount(now, accounts, readings, cfg, priority, false); ok {
+		return a, true
+	}
+	var subs []AccountConfig
+	for _, a := range accounts {
+		if a.Kind != AccountAPI && a.Serves(priority) {
+			subs = append(subs, a)
+		}
+	}
+	return ChooseAccount(now, subs, readings, cfg, "high", true)
+}
+
 // holdbackMargin is how near cfg.Stop a subscription's use must be for
 // it to count toward the holdback (heldBack).
 const holdbackMargin = 0.10
