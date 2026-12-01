@@ -1,6 +1,14 @@
 package node
 
 import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -175,4 +183,137 @@ func TestHoldback(t *testing.T) {
 			t.Fatalf("heldBack = %s with one subscription, want none", h.Label)
 		}
 	})
+}
+
+// AccountToFinish, the finishing kind's choice (evaluate, rebase,
+// deploy): a deploy offer naming both harnesses claims on whichever
+// family has room (adr-005's amendment, deploy as a finishing kind).
+func TestAccountToFinishDeployAcrossHarnesses(t *testing.T) {
+	claudeSub := AccountConfig{Label: "claude-sub", Kind: AccountSubscription, Adapter: AdapterClaudeCode}
+	codexSub := AccountConfig{Label: "codex-sub", Kind: AccountSubscription, Adapter: AdapterCodex}
+	readings := map[string]harness.RateLimit{"claude-sub": *reading(0.99, 0.1)} // stopped
+	got, ok := AccountToFinish(t0, []AccountConfig{claudeSub, codexSub}, readings, LimitsConfig{}, "normal")
+	if !ok || got.Label != "codex-sub" {
+		t.Fatalf("AccountToFinish = %q (ok=%v), want codex-sub: the Claude subscription is stopped, the Codex one has full headroom", got.Label, ok)
+	}
+}
+
+// With only an api account having room, a finishing session's normal
+// priority waits for it as a build would; urgent and high claim it,
+// as a build also would — the exhausted-subscription branch that lets
+// ordinary work reach an api account never applies to a finishing
+// session (adr-005's amendment, deploy as a finishing kind).
+func TestAccountToFinishDeployAPIOnlyUrgentHigh(t *testing.T) {
+	key := AccountConfig{Label: "key", Kind: AccountAPI}
+	for _, c := range []struct {
+		priority string
+		want     string // "" is ok=false
+	}{
+		{"normal", ""},
+		{"urgent", "key"},
+		{"high", "key"},
+	} {
+		got, ok := AccountToFinish(t0, []AccountConfig{key}, nil, LimitsConfig{}, c.priority)
+		if c.want == "" {
+			if ok {
+				t.Errorf("%s: AccountToFinish = %q, want none", c.priority, got.Label)
+			}
+			continue
+		}
+		if !ok || got.Label != c.want {
+			t.Errorf("%s: AccountToFinish = %q (ok=%v), want %s", c.priority, got.Label, ok, c.want)
+		}
+	}
+}
+
+// AccountToFinish is a pure function of the accounts it is handed: one
+// tenant's choice, built only from that tenant's own accounts (all
+// stopped here) and never given a second tenant's (full-headroom)
+// accounts, finds nothing — and the package keeps no account state of
+// its own the function could have read instead.
+func TestAccountToFinishNeverCrossesTenant(t *testing.T) {
+	tenantA := []AccountConfig{{Label: "a-sub", Kind: AccountSubscription}}
+	readingsA := map[string]harness.RateLimit{"a-sub": *reading(0.99, 0.1)} // stopped
+	// tenantB exists only to prove it is never reachable from the call
+	// below: it is never passed to AccountToFinish.
+	tenantB := []AccountConfig{{Label: "b-sub", Kind: AccountSubscription}}
+	_ = tenantB
+
+	got, ok := AccountToFinish(t0, tenantA, readingsA, LimitsConfig{}, "normal")
+	if ok {
+		t.Fatalf("AccountToFinish = %q, want none: tenant A's own account is stopped", got.Label)
+	}
+
+	t.Run("no package-level account state", func(t *testing.T) {
+		vars, err := packageLevelAccountSlices(".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(vars) > 0 {
+			t.Fatalf("internal/node declares package-level []AccountConfig var(s) %v; AccountToFinish must take accounts as a parameter, never read a shared store that could cross tenants", vars)
+		}
+	})
+}
+
+// packageLevelAccountSlices names each package-level var in dir's
+// non-test .go files whose type is []AccountConfig — explicit, or
+// inferred from a []AccountConfig{...} composite literal — as
+// "file:line: name". A function that reads one of these instead of its
+// own parameter could hand one tenant's choice another tenant's
+// accounts; AccountToFinish and ChooseAccount must declare none.
+func packageLevelAccountSlices(dir string) ([]string, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(files)
+	fset := token.NewFileSet()
+	var found []string
+	isAccountSlice := func(expr ast.Expr) bool {
+		at, ok := expr.(*ast.ArrayType)
+		if !ok || at.Len != nil {
+			return false
+		}
+		id, ok := at.Elt.(*ast.Ident)
+		return ok && id.Name == "AccountConfig"
+	}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(name)
+		if err != nil {
+			return nil, err
+		}
+		f, err := parser.ParseFile(fset, name, src, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, decl := range f.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				bad := vs.Type != nil && isAccountSlice(vs.Type)
+				for _, v := range vs.Values {
+					if cl, ok := v.(*ast.CompositeLit); ok && isAccountSlice(cl.Type) {
+						bad = true
+					}
+				}
+				if !bad {
+					continue
+				}
+				for _, n := range vs.Names {
+					pos := fset.Position(n.Pos())
+					found = append(found, fmt.Sprintf("%s:%d: %s", filepath.Base(pos.Filename), pos.Line, n.Name))
+				}
+			}
+		}
+	}
+	return found, nil
 }
