@@ -306,6 +306,13 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 	}
 	var grant *gitrelay.Grant
 	var resumed *resumePoint
+	// checkpointResume, set when the checkout moves onto the brief's own
+	// checkpoint and this lease's own harness still matches the one that
+	// made it, is the session ref SessionSpec.Resume runs on, same as a
+	// thread's own resume (above) — the two never both apply, since only
+	// a non-thread brief ever carries a checkpoint.
+	var checkpointResume string
+	adapter := cmp.Or(b.Harness.Name, HarnessClaudeCode)
 	// pushHeads are where the job found its push_to, which a leased push
 	// replaces from (gitrelay/lease.go)
 	var pushHeads map[string]string
@@ -384,6 +391,26 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 				}
 				mintMu.Unlock()
 				return outcome{err: err, cause: context.Cause(ctx)}
+			}
+		}
+		// A checkout that moved onto the brief's own checkpoint also
+		// resumes that checkpoint's session — but only when this lease's
+		// own harness still matches the one that made it: a harness's
+		// --resume is its own session ID in its own format, meaningless to
+		// the other one. A checkpoint whose adapter differs starts a fresh
+		// session instead, and says so once, in the lease's own progress
+		// note, for whoever is watching the job
+		// (goal a-build-session-checkpoints-after-each-push-and-carries-its-generation,
+		// item 2).
+		if resumed != nil && resumed.FromCheckpoint && b.Checkpoint.SessionRef != "" {
+			switch {
+			case b.Checkpoint.Adapter == "" || b.Checkpoint.Adapter == adapter:
+				checkpointResume = b.Checkpoint.SessionRef
+			default:
+				r.logf("nodev1: lease %s: the checkpoint's session is not resumed: it ran on %s, this lease on %s", b.LeaseID, b.Checkpoint.Adapter, adapter)
+				if _, perr := r.API.Progress(ctx, b.LeaseID, meshapi.ProgressRequest{Note: "session not resumed (adapter changed)"}); perr != nil {
+					r.logf("nodev1: lease %s: the adapter-change note did not reach Mesh: %v", b.LeaseID, perr)
+				}
 			}
 		}
 		// the relay proves a fast-forward-only push in this checkout
@@ -692,7 +719,7 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 		Label:     b.LeaseID,
 		Workspace: workspace,
 		Prompt:    threadPrompt(b, prompt, resume),
-		Resume:    resume,
+		Resume:    cmp.Or(resume, checkpointResume),
 		Model:     b.Harness.Model.Default,
 		BudgetUSD: b.Harness.Budget.USD,
 		Servers:   servers,
@@ -715,6 +742,9 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 	}
 	if resume != "" {
 		r.logf("nodev1: lease %s resumes the thread's parked session %s", b.LeaseID, resume)
+	}
+	if checkpointResume != "" {
+		r.logf("nodev1: lease %s resumes the checkpoint's session %s", b.LeaseID, checkpointResume)
 	}
 	account.apply(&spec)
 	if b.Egress != nil && lp == nil {

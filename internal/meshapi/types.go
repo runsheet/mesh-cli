@@ -275,6 +275,14 @@ type Brief struct {
 	// Pushed are the refs the job's earlier leases pushed, ok, the most
 	// recent last; a retried lease's checkout starts from the last.
 	Pushed []BriefPushed `json:"pushed,omitempty"`
+	// Checkpoint is the job's own newest checkpoint, when Mesh has one for
+	// it: a replacement build resumes from it, or carries its facts into a
+	// fresh session's prompt when it cannot (checkout.go's
+	// resumeCheckpoint, prompt.go's recordOf; goal
+	// a-build-session-checkpoints-after-each-push-and-carries-its-generation,
+	// item 2). Nil for a job's first lease, or one Mesh never has a
+	// checkpoint for.
+	Checkpoint *Checkpoint `json:"checkpoint,omitempty"`
 	// StopRules are the kind's stop rules, which the node checks over the
 	// session's stream, and Transcript the product's location for the
 	// session's redacted transcript (stoprules.go). Results is where
@@ -974,15 +982,37 @@ type FinishRequest struct {
 
 // CheckpointRequest is POST /v1/leases/{id}/checkpoints: a build
 // session's own checkpoint after a push it made — the head it pushed,
-// the ref it pushed to, the session that pushed it, and the lease's own
-// generation (Brief.LeaseN), so a checkpoint from a generation the node
-// no longer holds is refused stale_generation rather than accepted over
-// a later lease's.
+// the ref it pushed to, the session that pushed it, the harness it ran
+// on (goal a-build-session-checkpoints-after-each-push-and-carries-its-generation,
+// item 2 — the same name Brief.Harness.Name and FinishRequest.Harness
+// use), and the lease's own generation (Brief.LeaseN), so a checkpoint
+// from a generation the node no longer holds is refused
+// stale_generation rather than accepted over a later lease's.
 type CheckpointRequest struct {
 	Head       string `json:"head"`
 	WorkRef    string `json:"work_ref"`
 	SessionRef string `json:"session_ref,omitempty"`
+	Adapter    string `json:"adapter,omitempty"`
 	Generation int    `json:"generation"`
+}
+
+// Checkpoint is a job's own newest checkpoint (CheckpointRequest, above)
+// as Mesh hands it back on a replacement lease: the head and ref an
+// earlier lease's session last pushed, the session it pushed from, and
+// the harness that session ran on. A replacement build's checkout moves
+// onto WorkRef without ever checking out the base first (checkout.go's
+// resumeCheckpoint), and its session resumes SessionRef too, but only
+// when Adapter still names the harness this lease itself runs on —
+// a session's --resume is harness-specific, so a lease that would run a
+// different harness than the one that made the checkpoint starts fresh
+// instead (goal
+// a-build-session-checkpoints-after-each-push-and-carries-its-generation,
+// item 2).
+type Checkpoint struct {
+	Head       string `json:"head"`
+	WorkRef    string `json:"work_ref"`
+	SessionRef string `json:"session_ref,omitempty"`
+	Adapter    string `json:"adapter,omitempty"`
 }
 
 // FailRequest is POST /v1/leases/{id}/fail: a work failure, which ends

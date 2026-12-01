@@ -127,6 +127,11 @@ type Push struct {
 	// SessionID) at call time, for the checkpoint a successful push
 	// records. Nil, or answering "", checkpoints with no session ref.
 	SessionRef func() string
+	// Adapter is the harness this lease itself runs on (Brief.Harness.Name,
+	// defaulted), carried on the checkpoint a successful push records so
+	// a later replacement build can tell whether its own harness still
+	// matches the one that made it (meshapi.Checkpoint.Adapter).
+	Adapter string
 }
 
 // Tool is push {ref?, from?, lease?}.
@@ -344,7 +349,7 @@ func (p *Push) call(ctx context.Context, args map[string]any) (string, error) {
 	if p.SessionRef != nil {
 		sessionRef = p.SessionRef()
 	}
-	if cpErr := p.Recorder.Checkpoint(context.WithoutCancel(ctx), sha, ref, sessionRef); cpErr != nil {
+	if cpErr := p.Recorder.Checkpoint(context.WithoutCancel(ctx), sha, ref, sessionRef, p.Adapter); cpErr != nil {
 		answer["checkpoint_error"] = cpErr.Error()
 	}
 	b, _ := json.Marshal(answer)

@@ -89,16 +89,18 @@ func (rc *Recorder) recordSigned(ctx context.Context, r Record) (string, error) 
 }
 
 // Checkpoint posts a build's own checkpoint after a push it made — the
-// head it pushed, the ref it pushed to and the session that pushed it —
-// with the lease's own generation (its Lease.LeaseN), so Mesh refuses a
-// checkpoint from a generation the node no longer holds rather than
-// take it over a later lease's.
-func (rc *Recorder) Checkpoint(ctx context.Context, head, workRef, sessionRef string) error {
+// head it pushed, the ref it pushed to, the session that pushed it and
+// the harness it ran on (adapter, a replacement build's own match
+// against a later checkpoint it is handed) — with the lease's own
+// generation (its Lease.LeaseN), so Mesh refuses a checkpoint from a
+// generation the node no longer holds rather than take it over a later
+// lease's.
+func (rc *Recorder) Checkpoint(ctx context.Context, head, workRef, sessionRef, adapter string) error {
 	if rc == nil || rc.Mesh == nil {
 		return nil
 	}
 	return rc.Mesh.Checkpoint(ctx, rc.Lease.LeaseID, meshapi.CheckpointRequest{
-		Head: head, WorkRef: workRef, SessionRef: sessionRef, Generation: rc.Lease.LeaseN,
+		Head: head, WorkRef: workRef, SessionRef: sessionRef, Adapter: adapter, Generation: rc.Lease.LeaseN,
 	})
 }
 
