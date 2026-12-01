@@ -1548,3 +1548,45 @@ account choice to it is a later item's, as `internal/node`'s other
 unreferenced leftovers (the quartermaster, scratch, rebase-worktree and
 second-opinion helpers; see the mesh-cli AGENTS.md) are each either
 deleted or given a caller by a later item.
+
+## Amendment — 2026-12-01 (goal `a-deploy-is-claimed-on-any-tenant-model-account-with-room`, item 2): deploy ranks with evaluations and rebases ahead of new builds for the one open claim slot
+
+Deploy's standing as a third finishing kind, above, is about which
+*account* a finishing session runs on; it says nothing about which
+*job* the node's one open claim slot takes when several wait at once.
+That choice is `NextClaim(candidates []ClaimCandidate) (ClaimCandidate,
+bool)` (`internal/node/claimorder.go`), a pure function of the
+candidates it is handed — never a package-level store, the same shape
+`AccountToFinish` took above — with `ClaimCandidate{Priority, Kind}`
+the one priority (`urgent`, `high`, `normal`, `low`) and kind each
+candidate carries.
+
+**The rule.** Priority ranks first: urgent, then high, then normal,
+then low — `gateway.PriorityRank`'s own order, the one `ChooseAccount`
+and `AccountToFinish` already rank account standing by, reused here
+rather than re-derived. At equal priority, a finishing kind — evaluate,
+rebase or deploy, work that finishes something already built rather
+than starts a new one — ranks ahead of build: a normal deploy takes
+the slot over a normal build, but an urgent or high build still takes
+it over a normal deploy, priority ranking before kind. Plan is neither
+finishing nor build: it ranks by priority alone, exactly as it did
+before deploy existed — adding deploy to the finishing-kind group
+changes nothing about plan's or a plain build's standing against each
+other. A tie neither rule breaks — two candidates of the same priority
+that are both finishing kinds, both plan, or both build — goes to the
+one listed first, the same tie rule `ChooseAccount`'s standing already
+used ("a tie goes to the one listed first," above): a normal deploy
+against a normal evaluation takes the slot only by being listed first,
+and evaluation's own rank against build is unchanged by deploy's
+addition to the finishing-kind group.
+
+**Nothing calls it yet.** As with `AccountToFinish`, no claim loop in
+this repo offers `NextClaim` its candidates today — `mesh node run`'s
+v1 runtime claims one lease at a time against the platform's own take
+(`internal/nodev1`, ADR-044), which ranks offers on the platform side,
+not here. `NextClaim` is the pure rule alone, proved by its own tests
+(`TestNextClaimDeployVsNormalBuild`,
+`TestNextClaimUrgentOrHighBuildBeatsNormalDeploy`,
+`TestNextClaimDeployAndEvaluationOrderUnchanged`); a later item gives
+it a caller, or the platform-side ranking adopts the same rule,
+whichever the node's design settles on.
