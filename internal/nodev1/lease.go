@@ -706,7 +706,15 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 		if grant != nil {
 			gitBase = grant.Base()
 		}
-		if inPod, err = lp.run(workspace, gitBase, sock, account.relays()); err != nil {
+		// a harn pod dials the gate directly, with no hook or MCP shim of
+		// its own (harnsession.go); claude-code and codex reach it only
+		// through the settings hook and the proxied node tools already
+		// wired above, so they carry none of these addresses
+		addrGate := gate
+		if _, harn := sess.(*HarnSession); !harn {
+			addrGate = nil
+		}
+		if inPod, err = lp.run(workspace, gitBase, sock, account.relays(), addrGate, b.LeaseN); err != nil {
 			return outcome{err: err, cause: context.Cause(ctx)}
 		}
 		if line := sandbox.ServicesLine(lp.statuses); line != "" {

@@ -518,7 +518,7 @@ func (p *leasePod) runAgentRetryingCache(ctx context.Context, spec sandbox.RunSp
 // loopback capability on the host, which the pod cannot reach — is
 // rewritten onto it, and the model's base URL already names it
 // (sessionAccount.podEnv).
-func (p *leasePod) run(workspace, gitBase, sock string, model bool) (PodRun, error) {
+func (p *leasePod) run(workspace, gitBase, sock string, model bool, gate *stopGate, leaseGen int) (PodRun, error) {
 	var bridge string
 	if gitBase != "" || model || p.proxyEnv != nil || p.registryEnv != nil {
 		path, err := p.sess.WriteFile(gitBridgeName, gitBridgeScript())
@@ -546,6 +546,7 @@ func (p *leasePod) run(workspace, gitBase, sock string, model bool) (PodRun, err
 			vars = append(vars, p.proxyEnv...)
 			vars = append(vars, p.registryEnv...)
 		}
+		vars = append(vars, gate.leaseAddrEnv(leaseGen)...)
 		return runWithAgentIO(ctx, p.dir, stdin, stdout, func(stdin, stdout *os.File) error {
 			return p.runAgentRetryingCache(ctx, sandbox.RunSpec{Workspace: workspace, Env: jobEnv, Vars: vars, Command: cmd, Stdin: stdin, Stdout: stdout, Stderr: stderr})
 		})
