@@ -125,11 +125,16 @@ func gitHost(g *meshapi.Git) string {
 
 // resumePoint is where a retried lease's checkout starts instead of the
 // base: a ref an earlier lease of the job pushed, and its commit. LeaseN
-// is the lease that pushed it, 0 when only push_to says so.
+// is the lease that pushed it, 0 when only push_to says so. FromCheckpoint
+// says it came from the brief's own checkpoint (resumeCheckpoint) rather
+// than its pushed history (resumePushed): only then may the session
+// itself resume too, since only the checkpoint carries a session ref
+// and the harness it ran on.
 type resumePoint struct {
-	Ref    string
-	SHA    string
-	LeaseN int
+	Ref            string
+	SHA            string
+	LeaseN         int
+	FromCheckpoint bool
 }
 
 // checkout clones the lease's repository through its grant into
@@ -182,6 +187,18 @@ func checkout(ctx context.Context, grant *gitrelay.Grant, b *meshapi.Brief, work
 	}
 	if b.Code == nil {
 		return nil, nil
+	}
+	// A replacement build whose brief carries a checkpoint moves onto it
+	// before the base is ever fetched or checked out, so it starts
+	// exactly where its own job's last session left it, not at the base
+	// (goal a-build-session-checkpoints-after-each-push-and-carries-its-generation,
+	// item 2). A checkpoint whose work_ref the host no longer has falls
+	// through to the base and resumePushed below, same as a brief with
+	// no checkpoint at all.
+	if at, err := resumeCheckpoint(git, b, workspace, logf); err != nil {
+		return nil, err
+	} else if at != nil {
+		return at, nil
 	}
 	// guessedMain is Mesh naming "main" as the item's base when it does
 	// not actually know one -- the same guess resolve.go's and baseOf's
@@ -275,6 +292,37 @@ func refGone(git func(string, ...string) (string, error), workspace, ref string,
 		}
 	}
 	return head
+}
+
+// resumeCheckpoint moves a retried write lease's checkout onto the
+// brief's own checkpoint — its job's newest known head, as an earlier
+// lease's push left it (nodetools.Push, meshapi.CheckpointRequest) —
+// without ever fetching or checking out the base first: it answers nil,
+// nil for a read lease, a brief with no checkpoint, or one whose
+// work_ref the code host no longer has (the branch was deleted, or
+// never reached the vendor), so the caller falls back to the base and
+// resumePushed exactly as it would with no checkpoint at all.
+func resumeCheckpoint(git func(string, ...string) (string, error), b *meshapi.Brief, workspace string, logf func(string, ...any)) (*resumePoint, error) {
+	cp := b.Checkpoint
+	if cp == nil || cp.WorkRef == "" {
+		return nil, nil
+	}
+	if b.Git == nil || b.Git.Access != string(gitrelay.Write) {
+		return nil, nil
+	}
+	ref := fullRef(cp.WorkRef)
+	if _, err := git(workspace, "fetch", "-q", "origin", ref); err != nil {
+		logf("nodev1: lease %s: the checkpoint's %s is gone: the session starts fresh", b.LeaseID, ref)
+		return nil, nil
+	}
+	if _, err := git(workspace, "checkout", "-q", "--detach", "FETCH_HEAD"); err != nil {
+		return nil, err
+	}
+	sha, err := git(workspace, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	return &resumePoint{Ref: ref, SHA: sha, FromCheckpoint: true}, nil
 }
 
 // resumePushed moves a retried write lease's checkout onto what an

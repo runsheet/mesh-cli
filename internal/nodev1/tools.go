@@ -1,6 +1,7 @@
 package nodev1
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -91,7 +92,8 @@ func (r *Runtime) nodeTools(b *meshapi.Brief, grant *gitrelay.Grant, workspace s
 			}
 			p := &nodetools.Push{Grant: g, Pusher: pusher, Repo: repo, Workspace: workspace, Recorder: rec, PushTo: pushTo,
 				Refusal: func(since time.Time) string { return r.refusalSince(b.LeaseID, since) }, Tainted: tainted,
-				OnTrailerStripped: r.OnTrailerStripped, SessionRef: sessionRef}
+				OnTrailerStripped: r.OnTrailerStripped, SessionRef: sessionRef,
+				Adapter: cmp.Or(b.Harness.Name, HarnessClaudeCode)}
 			out = append(out, p.Tool())
 		case nodetools.RunSuiteTool:
 			out = append(out, rs.Tool())

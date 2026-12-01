@@ -51,6 +51,9 @@ func leasePrompt(b *meshapi.Brief, resumed *resumePoint) string {
 	if b.Code != nil && b.Code.Repo.FullName != "" {
 		if resumed == nil {
 			fmt.Fprintf(&sb, "Your working directory is a checkout of %s at %s.\n", b.Code.Repo.FullName, shortSHA(b.Code.BaseSHA))
+			if notes := recordOf(b); notes != "" {
+				sb.WriteString(notes)
+			}
 		} else {
 			by := "An earlier run of this job"
 			if resumed.LeaseN > 0 {
@@ -64,6 +67,31 @@ func leasePrompt(b *meshapi.Brief, resumed *resumePoint) string {
 		fmt.Fprintf(&sb, "You may fetch, read-only, %s through the same git relay as your checkout's origin: the origin's URL with <repo>.git in place of its own; a push to one is refused.\n", strings.Join(b.Git.ReadRepos, ", "))
 	}
 	return sb.String()
+}
+
+// recordOf is the job's record's own notes for a fresh session whose
+// checkout could not resume from anything (checkout.go: no checkpoint,
+// one whose work ref is gone, or the lease is not a write lease) — the
+// branch state the checkout itself leaves out, so the session starts
+// with the record's facts in the prompt rather than a bare base
+// checkout (goal
+// a-build-session-checkpoints-after-each-build-and-carries-its-generation,
+// item 2). "" when the record has nothing to add.
+func recordOf(b *meshapi.Brief) string {
+	var lines []string
+	if c := b.Checkpoint; c != nil && c.Head != "" {
+		lines = append(lines, fmt.Sprintf("The job's record names an earlier checkpoint at %s on %s, but this session does not resume from it.",
+			shortSHA(c.Head), strings.TrimPrefix(c.WorkRef, "refs/heads/")))
+	}
+	if n := len(b.Pushed); n > 0 {
+		p := b.Pushed[n-1]
+		lines = append(lines, fmt.Sprintf("An earlier lease (lease %d) pushed %s at %s; this checkout does not build on it.",
+			p.LeaseN, strings.TrimPrefix(p.Ref, "refs/heads/"), shortSHA(p.SHA)))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, " ") + "\n"
 }
 
 func shortSHA(s string) string {
