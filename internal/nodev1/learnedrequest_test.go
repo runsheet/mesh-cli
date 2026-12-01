@@ -149,3 +149,53 @@ func TestStatusLeaseLineReportsLimitRequestNowAndPeak(t *testing.T) {
 		}
 	}
 }
+
+// Goal a-node-runs-a-harn-goal-job, item 3's acceptance check 3: a
+// running harn job's lease line reports its limit, request and usage
+// the same way a claude-code or codex job's line does, sized for its
+// own agents — learnedRequest and Status key on the brief's kind and
+// resources alone (learnedrequest.go, usage.go), never its harness, so
+// the computation above is unchanged for a brief naming harn.
+func TestStatusLeaseLineSizesAHarnJobTheSameWay(t *testing.T) {
+	r := &Runtime{}
+	const kind = "harn-build"
+	cpu, mem := fakePeakSeries()
+	for i := range cpu {
+		r.usage.ended(kind, leasePeaks{read: true, cpu: cpu[i], mem: uint64(mem[i] * (1 << 30))})
+	}
+	b := &meshapi.Brief{Kind: kind, Resources: meshapi.Resources{CPUs: 4, MemGB: 16}, Harness: meshapi.BriefHarness{Name: HarnessHarn}}
+	r.leases.Put("lease-1", &running{
+		jobID: "job-1", kind: kind, started: time.Now(), brief: b,
+		peaks: leasePeaks{read: true, cpu: 0.9, mem: 3 << 30, nowCPU: 0.5, nowMem: 2 << 30},
+	})
+
+	st := r.Status()
+	if len(st.Leases) != 1 {
+		t.Fatalf("%d leases, want 1", len(st.Leases))
+	}
+	l := st.Leases[0]
+	if l.LimitCPUs != 4 || l.LimitMemGB != 16 {
+		t.Fatalf("limit = %g cpus, %g GB, want the declared 4, 16", l.LimitCPUs, l.LimitMemGB)
+	}
+	if l.RequestCPUs != 1.2 || l.RequestMemGB != 5.625 {
+		t.Fatalf("request = %g cpus, %g GB, want the learned 1.2, 5.625", l.RequestCPUs, l.RequestMemGB)
+	}
+	if l.NowCPUs != 0.5 || l.NowMemGB != 2 {
+		t.Fatalf("now = %g cpus, %g GB, want 0.5, 2", l.NowCPUs, l.NowMemGB)
+	}
+	if l.PeakCPUs != 0.9 || l.PeakMemGB != 3 {
+		t.Fatalf("peak = %g cpus, %g GB, want 0.9, 3", l.PeakCPUs, l.PeakMemGB)
+	}
+
+	lines := strings.Join(st.DrainLines(time.Now()), "\n")
+	for _, want := range []string{
+		fmt.Sprintf("limit %.2f cpus/%.2f GB", 4.0, 16.0),
+		fmt.Sprintf("request %.2f cpus/%.2f GB", 1.2, 5.625),
+		fmt.Sprintf("now %.2f cpus/%.2f GB", 0.5, 2.0),
+		fmt.Sprintf("peak %.2f cpus/%.2f GB", 0.9, 3.0),
+	} {
+		if !strings.Contains(lines, want) {
+			t.Fatalf("status lines\n%s\nlack %q", lines, want)
+		}
+	}
+}
