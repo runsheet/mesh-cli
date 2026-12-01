@@ -13,6 +13,7 @@ import (
 type Poster interface {
 	Evidence(ctx context.Context, leaseID string, records []meshapi.EvidencePost) (*meshapi.EvidenceResponse, error)
 	PutBlob(ctx context.Context, digest string, data []byte) error
+	Checkpoint(ctx context.Context, leaseID string, req meshapi.CheckpointRequest) error
 }
 
 // Recorder records a lease's tool runs: it signs each, uploads its
@@ -85,6 +86,20 @@ func (rc *Recorder) recordSigned(ctx context.Context, r Record) (string, error) 
 	rc.tools[r.Tool] = true
 	rc.mu.Unlock()
 	return id, nil
+}
+
+// Checkpoint posts a build's own checkpoint after a push it made — the
+// head it pushed, the ref it pushed to and the session that pushed it —
+// with the lease's own generation (its Lease.LeaseN), so Mesh refuses a
+// checkpoint from a generation the node no longer holds rather than
+// take it over a later lease's.
+func (rc *Recorder) Checkpoint(ctx context.Context, head, workRef, sessionRef string) error {
+	if rc == nil || rc.Mesh == nil {
+		return nil
+	}
+	return rc.Mesh.Checkpoint(ctx, rc.Lease.LeaseID, meshapi.CheckpointRequest{
+		Head: head, WorkRef: workRef, SessionRef: sessionRef, Generation: rc.Lease.LeaseN,
+	})
 }
 
 // Recorded says whether a record of tool has been posted for the lease:

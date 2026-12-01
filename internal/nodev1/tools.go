@@ -43,7 +43,11 @@ import (
 // tainted, set, is the lease's taint lockdown (taint.go): once it
 // answers true, push is refused for the rest of the lease (ADR-046's
 // 2026-11 amendment).
-func (r *Runtime) nodeTools(b *meshapi.Brief, grant *gitrelay.Grant, workspace string, tokens *sessionTokens, ladder *escalate.Ladder, mb *Mailbox, suites nodetools.SuiteRunner, pusher nodetools.Pusher, clock leaseClock, tb *timeBudget, tainted func() bool) ([]mcptool.Tool, *nodetools.Recorder) {
+//
+// sessionRef, set, answers the lease's own live session ref (its
+// harness SessionID, captured off the session's own event stream) at
+// call time, for the checkpoint push posts after each push it makes.
+func (r *Runtime) nodeTools(b *meshapi.Brief, grant *gitrelay.Grant, workspace string, tokens *sessionTokens, ladder *escalate.Ladder, mb *Mailbox, suites nodetools.SuiteRunner, pusher nodetools.Pusher, clock leaseClock, tb *timeBudget, tainted func() bool, sessionRef func() string) ([]mcptool.Tool, *nodetools.Recorder) {
 	if len(b.NodeTools) == 0 {
 		return nil, nil
 	}
@@ -87,7 +91,7 @@ func (r *Runtime) nodeTools(b *meshapi.Brief, grant *gitrelay.Grant, workspace s
 			}
 			p := &nodetools.Push{Grant: g, Pusher: pusher, Repo: repo, Workspace: workspace, Recorder: rec, PushTo: pushTo,
 				Refusal: func(since time.Time) string { return r.refusalSince(b.LeaseID, since) }, Tainted: tainted,
-				OnTrailerStripped: r.OnTrailerStripped}
+				OnTrailerStripped: r.OnTrailerStripped, SessionRef: sessionRef}
 			out = append(out, p.Tool())
 		case nodetools.RunSuiteTool:
 			out = append(out, rs.Tool())

@@ -68,6 +68,23 @@ func LeaseGone(err error) bool {
 	return e.Status == http.StatusNotFound || e.Status == http.StatusConflict || e.Status == http.StatusGone
 }
 
+// StaleGeneration is the code Mesh answers a checkpoint or a finish
+// naming a lease generation behind the lease's current one.
+const StaleGeneration = "stale_generation"
+
+// GenerationRefused says whether err is Mesh refusing a checkpoint or a
+// finish for a stale lease generation: the lease was retaken since the
+// call's own generation, so the session that made it no longer holds
+// the lease. A node that hears it stops the lease's work at once and
+// does not retry the call.
+func GenerationRefused(err error) bool {
+	var e *Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	return e.Status == http.StatusConflict && e.Code == StaleGeneration
+}
+
 func (c *Client) base() string {
 	if c.BaseURL == "" {
 		return DefaultURL
@@ -286,6 +303,13 @@ func (c *Client) Evidence(ctx context.Context, leaseID string, records []Evidenc
 // answered the same.
 func (c *Client) PutBlob(ctx context.Context, digest string, data []byte) error {
 	_, _, err := c.do(ctx, http.MethodPut, "/v1/blobs/"+digest, data, nil)
+	return err
+}
+
+// Checkpoint records a build's own checkpoint after a push it made:
+// POST /v1/leases/{id}/checkpoints.
+func (c *Client) Checkpoint(ctx context.Context, leaseID string, req CheckpointRequest) error {
+	_, _, err := c.do(ctx, http.MethodPost, leasePath(leaseID, "checkpoints"), req, nil)
 	return err
 }
 

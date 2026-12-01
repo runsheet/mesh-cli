@@ -123,6 +123,10 @@ type Push struct {
 	// (stripClaudeTrailers), for the node's own daily count. Nil skips
 	// the count; it never gates the strip itself.
 	OnTrailerStripped func(n int)
+	// SessionRef, set, answers the live session's own ref (its harness
+	// SessionID) at call time, for the checkpoint a successful push
+	// records. Nil, or answering "", checkpoints with no session ref.
+	SessionRef func() string
 }
 
 // Tool is push {ref?, from?, lease?}.
@@ -335,6 +339,13 @@ func (p *Push) call(ctx context.Context, args map[string]any) (string, error) {
 		answer["evidence_error"] = recErr.Error()
 	} else {
 		answer["evidence_id"] = id
+	}
+	sessionRef := ""
+	if p.SessionRef != nil {
+		sessionRef = p.SessionRef()
+	}
+	if cpErr := p.Recorder.Checkpoint(context.WithoutCancel(ctx), sha, ref, sessionRef); cpErr != nil {
+		answer["checkpoint_error"] = cpErr.Error()
 	}
 	b, _ := json.Marshal(answer)
 	return string(b), nil
