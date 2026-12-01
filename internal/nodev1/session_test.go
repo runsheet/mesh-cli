@@ -22,6 +22,7 @@ import (
 func TestMain(m *testing.M) {
 	sessiontest.Main()
 	maybeRunFakeNode()
+	maybeRunFakeHarn()
 	maybeRunRestartRole()
 	code := m.Run()
 	cleanupTestMeshBinary()
