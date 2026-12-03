@@ -8,8 +8,14 @@
 # sign_release on dist/SHA256SUMS: the node signs it through our own
 # Sigstore as this job (the session never holds a signing token). No
 # credential lives in this file or the repository.
+# The environment is named mesh-releases, not releases: since runsheet
+# a95ff3e24 (26 Nov) the name "releases" is reserved for a merge's own
+# release job (deployspec.ReleaseJobEnvironment), whose spec is read from
+# .runsheet/release.yml and whose id is ids.ReleaseJobID. Named releases,
+# this deploy was refused on every green merge from 26 Nov to 3 Dec, and
+# no mesh-cli release shipped. The platform stays releases.
 environment:
-  name: releases
+  name: mesh-releases
   platform: releases
 
 env:
