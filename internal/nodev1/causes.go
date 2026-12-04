@@ -197,14 +197,18 @@ func timedOutBeforeATest(res []validate.StepResult) bool {
 // could not start, or was stopped, for the infrastructure's sake:
 // credential_timeout (product, when Latchkey refused the product's
 // configuration), tool_unavailable, a harnessError's own cause
-// (cannot_run, model_rate_limited; harnessroute.go), or none ("").
+// (cannot_run, model_rate_limited; harnessroute.go), a macLaneError's
+// (cannot_run; maclane.go), or none ("").
 func infrastructureCause(err error) string {
 	var ce *credentialError
 	var te *toolUnavailableError
 	var he *harnessError
+	var me *macLaneError
 	switch {
 	case errors.As(err, &he):
 		return he.cause
+	case errors.As(err, &me):
+		return meshapi.CauseCannotRun
 	case errors.As(err, &ce) && ce.product:
 		return meshapi.CauseProduct
 	case errors.As(err, &ce):
