@@ -48,6 +48,9 @@ type Fake struct {
 	// not 0, the lease still live: a finish naming a generation Mesh no
 	// longer holds the lease at answers 409 meshapi.StaleGeneration.
 	RefuseFinish func(req meshapi.FinishRequest) int
+	// RefuseMessagesSeen, set, refuses a renewal that names
+	// messages_seen 400, as a Mesh that does not take the field yet does.
+	RefuseMessagesSeen bool
 	// RefuseProvider, set, refuses a usage report that names provider
 	// 400, as a Mesh that does not take the field yet does.
 	RefuseProvider bool
@@ -66,11 +69,18 @@ type Fake struct {
 	cancel  []string
 	drain   bool
 	offered chan struct{}
-	streams map[chan meshapi.NodeEvent]struct{}
+	streams map[chan meshapi.NodeEvent]chan struct{}
 	// turns are each thread job's turns (Turn), and seen the newest
 	// turns_seen a renewal of the job's lease said.
 	turns map[string][]meshapi.Turn
 	seen  map[string]int64
+	// messages are each job's queued messages (Message), msgsSeen the
+	// newest messages_seen a renewal of the job's lease said, and
+	// delivered the time each seq was first acked this way
+	// (MessageDeliveredAt).
+	messages  map[string][]meshapi.MessageEvent
+	msgsSeen  map[string]int64
+	delivered map[string]map[int64]time.Time
 	// asksEnded are the asks a dispatcher's lease finished, by ask id
 	// (AskEnded); a renewal never answers one again, as Mesh acks its
 	// turn at the finish
@@ -99,8 +109,9 @@ type Call struct {
 
 // NewFake is a fake over the contract's fixtures.
 func NewFake(t testing.TB) *Fake {
-	f := &Fake{fx: Load(t), leases: map[string]*fakeLease{}, offered: make(chan struct{}, 1), streams: map[chan meshapi.NodeEvent]struct{}{},
-		turns: map[string][]meshapi.Turn{}, seen: map[string]int64{}, asksEnded: map[string]AskEnd{}}
+	f := &Fake{fx: Load(t), leases: map[string]*fakeLease{}, offered: make(chan struct{}, 1), streams: map[chan meshapi.NodeEvent]chan struct{}{},
+		turns: map[string][]meshapi.Turn{}, seen: map[string]int64{}, asksEnded: map[string]AskEnd{},
+		messages: map[string][]meshapi.MessageEvent{}, msgsSeen: map[string]int64{}, delivered: map[string]map[int64]time.Time{}}
 	f.mux = http.NewServeMux()
 	f.mux.HandleFunc("POST /v1/nodes", f.register)
 	f.mux.HandleFunc("POST /v1/nodes/{id}/heartbeat", f.heartbeat)
@@ -192,6 +203,17 @@ func (f *Fake) Stream(e meshapi.NodeEvent) int {
 	return n
 }
 
+// DropStreams closes every connected event stream, as a dropped
+// connection would; the node connects again.
+func (f *Fake) DropStreams() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for c, drop := range f.streams {
+		close(drop)
+		delete(f.streams, c)
+	}
+}
+
 // Streams is how many event streams are connected.
 func (f *Fake) Streams() int {
 	f.mu.Lock()
@@ -206,8 +228,9 @@ func (f *Fake) events(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	known := r.PathValue("id") == f.nodeID
 	c := make(chan meshapi.NodeEvent, 16)
+	drop := make(chan struct{})
 	if known {
-		f.streams[c] = struct{}{}
+		f.streams[c] = drop
 	}
 	f.mu.Unlock()
 	if !known {
@@ -229,6 +252,8 @@ func (f *Fake) events(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-drop:
 			return
 		case e := <-c:
 			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", e.Event, e.Data)
@@ -330,6 +355,37 @@ func (f *Fake) TurnsSeen(jobID string) int64 {
 		return s
 	}
 	return -1
+}
+
+// Message queues a message for the job's lease, as Mesh's own push
+// would: a renewal that says a messages_seen below it answers it. It
+// reaches no event stream; Stream does that.
+func (f *Fake) Message(jobID string, m meshapi.MessageEvent) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.messages[jobID] = append(f.messages[jobID], m)
+}
+
+// MessagesSeen is the newest messages_seen a renewal of the job's lease
+// said, -1 when none said one.
+func (f *Fake) MessagesSeen(jobID string) int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s, ok := f.msgsSeen[jobID]; ok {
+		return s
+	}
+	return -1
+}
+
+// MessageDeliveredAt is when a renewal first acked the job's message
+// seq, nil when none has.
+func (f *Fake) MessageDeliveredAt(jobID string, seq int64) *time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if t, ok := f.delivered[jobID][seq]; ok {
+		return &t
+	}
+	return nil
 }
 
 // LeaseOf is the lease the job's last take made, "" when none.
@@ -516,6 +572,13 @@ func (f *Fake) lease(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if route == "renew" && f.RefuseMessagesSeen {
+		var req meshapi.RenewRequest
+		if json.Unmarshal(body, &req) == nil && req.MessagesSeen != nil {
+			writeErr(w, http.StatusBadRequest, "bad_request", `the body does not parse: json: unknown field "messages_seen"`)
+			return
+		}
+	}
 	if route == "finish" && f.RefuseFinish != nil {
 		var fin meshapi.FinishRequest
 		json.Unmarshal(body, &fin)
@@ -530,19 +593,39 @@ func (f *Fake) lease(w http.ResponseWriter, r *http.Request) {
 		l.expires = time.Now().Add(f.ttl()).UTC().Truncate(time.Second)
 		resp := meshapi.RenewResponse{LeaseID: id, ExpiresAt: l.expires, RenewEveryS: l.brief.RenewEveryS}
 		var req meshapi.RenewRequest
-		if json.Unmarshal(body, &req) == nil && req.TurnsSeen != nil && (l.brief.Thread != nil || l.brief.TurnTool != "") {
-			job := l.brief.JobID
-			f.seen[job] = max(f.seen[job], *req.TurnsSeen)
-			resp.TurnsThrough = *req.TurnsSeen
-			for _, t := range f.turns[job] {
-				if _, done := f.asksEnded[t.TurnID]; done && t.Kind == meshapi.TurnKindAsk {
-					// an ask finished is acked: never answered again
-					resp.TurnsThrough = max(resp.TurnsThrough, t.Seq)
-					continue
+		if json.Unmarshal(body, &req) == nil {
+			if req.TurnsSeen != nil && (l.brief.Thread != nil || l.brief.TurnTool != "") {
+				job := l.brief.JobID
+				f.seen[job] = max(f.seen[job], *req.TurnsSeen)
+				resp.TurnsThrough = *req.TurnsSeen
+				for _, t := range f.turns[job] {
+					if _, done := f.asksEnded[t.TurnID]; done && t.Kind == meshapi.TurnKindAsk {
+						// an ask finished is acked: never answered again
+						resp.TurnsThrough = max(resp.TurnsThrough, t.Seq)
+						continue
+					}
+					if t.Seq > *req.TurnsSeen {
+						resp.Turns = append(resp.Turns, t)
+						resp.TurnsThrough = max(resp.TurnsThrough, t.Seq)
+					}
 				}
-				if t.Seq > *req.TurnsSeen {
-					resp.Turns = append(resp.Turns, t)
-					resp.TurnsThrough = max(resp.TurnsThrough, t.Seq)
+			}
+			if req.MessagesSeen != nil {
+				job := l.brief.JobID
+				f.msgsSeen[job] = max(f.msgsSeen[job], *req.MessagesSeen)
+				resp.MessagesThrough = *req.MessagesSeen
+				if f.delivered[job] == nil {
+					f.delivered[job] = map[int64]time.Time{}
+				}
+				for _, m := range f.messages[job] {
+					if m.Seq > *req.MessagesSeen {
+						resp.Messages = append(resp.Messages, m)
+						resp.MessagesThrough = max(resp.MessagesThrough, m.Seq)
+						continue
+					}
+					if _, acked := f.delivered[job][m.Seq]; !acked {
+						f.delivered[job][m.Seq] = time.Now()
+					}
 				}
 			}
 		}

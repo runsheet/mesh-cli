@@ -318,6 +318,32 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
     account tracking read either harness the same way; see
     `docs/event-format.md` for the event types and fields each side
     carries, and what Codex has no equivalent for.
+  - `internal/nodev1/mailbox.go` + `messages.go`: a lease's `Mailbox`
+    is how anything of the node reaches its live session, and
+    `ClaudeSession`'s loop is its one reader. A queued message is the
+    node event stream's `message` event (`meshapi.EventMessage`, the
+    SSE default name; `meshapi.MessageEvent`), carried over the node's
+    one stream connection — never a second one — and, for a message
+    the stream missed (it was down, or reconnecting, when Mesh queued
+    it), in the next renewal's answer: the renewal says
+    `messages_seen`, Mesh answers `messages` above it and
+    `messages_through`, the same backstop a thread's turns use
+    (`turns.go`), but every lease's own, needing no thread, turn tool,
+    hook or check-messages tool; a Mesh that refuses `messages_seen`
+    (400) is renewed again without it, `turns_seen` kept, and its
+    messages come over the stream alone. The lease's `messageLedger` gives the
+    session each seq once, in order, whichever path brought it first.
+    Each hop is timestamped: Mesh's `queued_at` and `sent_at` on the
+    event, the node's received and mailbox times logged beside them
+    (`messageHops`), and Mesh's `delivered_at` once a renewal's
+    `messages_seen` acks it. A text message goes in as a new user turn,
+    read when the session's turn in flight ends at the latest; a stop
+    (`kind: stop`, `meshapi.MessageKindStop`) carries no text and is
+    `MsgInterrupt` alone, stopping the turn in flight at once — a long
+    command included — without the session reading anything. Every
+    turn the loop sends the session is also fed to the transcript's
+    `OnLine`, as the `{"type":"user",…}` line it wrote, since the
+    upload otherwise hears only the session's own output.
   - `internal/nodev1/cachemount.go`: every lease's pod opens onto a
     warm cache (`leaseCacheMounts`, called from `podsession.go`'s
     `openLeasePod`, wave 0, not gated behind the actor flag). A
