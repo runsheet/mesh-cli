@@ -162,6 +162,7 @@ runs, and finish or hand back.`,
 				CapacityTotal: capacity,
 				SigningKey:    nodev1.PublicKey(key),
 			},
+			LookPath:           exec.LookPath,
 			CapacityConfigPath: capPath,
 			CapacityReload:     capacityReload,
 			// SandboxLimitsConfigPath names the same node.yaml; the

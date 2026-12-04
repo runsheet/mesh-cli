@@ -377,6 +377,17 @@ type Runtime struct {
 	// when BuildCacheConfigPath is set and Disk is nil.
 	Disk DiskProbe
 
+	// LookPath, when set, finds a toolchain's or nvidia-smi's binary on
+	// PATH, so Run probes Node.Tools and Node.GPU before registering
+	// (Mesh v1 spec amendment, "A node reports its toolchains and
+	// GPU"). Nil probes nothing, leaving Tools and GPU as the caller
+	// set them (an empty Tools, nil GPU, by default). The real `mesh
+	// node run` sets it to exec.LookPath.
+	LookPath func(file string) (string, error)
+	// ToolRun runs a probed toolchain's or nvidia-smi's version
+	// command; nil defaults to ExecToolRunner when LookPath is set.
+	ToolRun ToolRunner
+
 	// gitBridgePort, set, is a lease pod's git bridge port in place of
 	// podGitPort: tests, whose fake pods share the host's loopback.
 	gitBridgePort int
@@ -668,8 +679,20 @@ func (r *Runtime) Run(ctx context.Context) error {
 	if r.Node.Harnesses == nil {
 		r.Node.Harnesses = []string{"claude-code"}
 	}
+	if r.LookPath != nil {
+		run := r.ToolRun
+		if run == nil {
+			run = ExecToolRunner
+		}
+		if r.Node.Tools == nil {
+			r.Node.Tools = probeTools(ctx, r.LookPath, run)
+		}
+		if r.Node.GPU == nil {
+			r.Node.GPU = probeGPU(ctx, r.LookPath, run)
+		}
+	}
 	if r.Node.Tools == nil {
-		r.Node.Tools = []string{}
+		r.Node.Tools = []meshapi.Tool{}
 	}
 	if r.Pods != nil && r.Sandbox == nil {
 		r.Sandbox = r.Pods.Runtime
