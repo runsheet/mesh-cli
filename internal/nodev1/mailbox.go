@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"projectmesh.io/mesh-cli/internal/meshapi"
 )
@@ -11,11 +12,13 @@ import (
 // Every v1 job runs in a streaming session, its input held open (Mesh v1
 // spec, "Streaming sessions everywhere"; PR 2.10). A lease's Mailbox is
 // how anything of the node reaches the live session: a thread's turn off
-// the node's event stream, an escalation from a node tool (red,
-// conflict, asked) or the session's own stall, and the product's answer
-// to the finish tool, after which a one-shot job's input closes. The
-// session's loop (ClaudeSession) is the mailbox's one reader. Cancelling
-// is the lease's ctx, not a message: it stops the session at once.
+// the node's event stream, a queued message off the same stream (any
+// lease's own, apart from a thread's turns; messages.go), an escalation
+// from a node tool (red, conflict, asked) or the session's own stall,
+// and the product's answer to the finish tool, after which a one-shot
+// job's input closes. The session's loop (ClaudeSession) is the
+// mailbox's one reader. Cancelling is the lease's ctx, not a message:
+// it stops the session at once.
 
 // mailboxSize bounds the messages waiting for the session's loop.
 const mailboxSize = 32
@@ -49,6 +52,13 @@ type Message struct {
 	// (its input closed first) is never answered. A job's turn is acked
 	// to Mesh only once Sent heard nil (turns.go).
 	Sent func(error)
+	// Hops, set, is the message's own per-hop timestamp line
+	// (messageHops's format) to log once the message gate hands it to a
+	// hook or check_messages — a queued message's own (messages.go); a
+	// MsgTurn Post gives the gate with none (a turn, a nudge) is logged
+	// with mailboxOnlyHops instead, just the moment it reached the
+	// mailbox.
+	Hops string
 }
 
 // errInputClosed refuses a turn for a session whose input has closed: the
@@ -65,6 +75,13 @@ type Mailbox struct {
 	// (turns.go), for a lease whose brief names a turn tool or a thread;
 	// nil for any other lease.
 	turns *turnLedger
+	// messages is the record of the queued messages the lease's session
+	// was given (messages.go): every lease's own, unlike turns.
+	messages *messageLedger
+	// msgGate is the lease's message gate (messagehook.go), the fast
+	// lane for the same queued messages over a PreToolUse/PostToolUse
+	// hook; nil for a lease whose gate could not open.
+	msgGate *messageGate
 	// closed closes once the session loop closed the session's input.
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -72,22 +89,43 @@ type Mailbox struct {
 
 // NewMailbox is an empty mailbox.
 func NewMailbox() *Mailbox {
-	return &Mailbox{ch: make(chan Message, mailboxSize), finished: make(chan struct{}), closed: make(chan struct{})}
+	return &Mailbox{ch: make(chan Message, mailboxSize), finished: make(chan struct{}), closed: make(chan struct{}), messages: newMessageLedger()}
 }
 
 // Post leaves m for the session; a full mailbox refuses it, and so does
 // one whose session takes no more input, for a turn or an interrupt
-// (errInputClosed).
+// (errInputClosed). A MsgTurn with text also offers it to the message
+// gate (messagehook.go): the fast lane a PreToolUse/PostToolUse hook and
+// the check_messages tool share, for any text the mailbox carries a
+// session — a queued message (messages.go), a turn (turns.go) or a
+// stop rule's or time budget's own nudge (stoprules.go, timebudget.go)
+// alike — not only Mesh's own queued messages. A later offer replaces
+// an earlier one still unread rather than appending to it: the gate
+// hands over only the newest, never two merged into one.
 func (m *Mailbox) Post(msg Message) error {
 	if (msg.Kind == MsgTurn || msg.Kind == MsgInterrupt) && m.InputClosed() {
 		return errInputClosed
 	}
 	select {
 	case m.ch <- msg:
+		if msg.Kind == MsgTurn && msg.Text != "" {
+			hops := msg.Hops
+			if hops == "" {
+				hops = mailboxOnlyHops()
+			}
+			m.msgGate.offer(msg.Text, hops)
+		}
 		return nil
 	default:
 		return fmt.Errorf("the lease's mailbox is full (%d messages waiting)", mailboxSize)
 	}
+}
+
+// mailboxOnlyHops is the hop line for a MsgTurn Post gives the message
+// gate with no Hops of its own (a turn, a nudge): just the moment it
+// reached the mailbox, the only hop such a message has.
+func mailboxOnlyHops() string {
+	return "mailbox_at " + time.Now().UTC().Format(time.RFC3339Nano)
 }
 
 // C is the session loop's end of the mailbox.

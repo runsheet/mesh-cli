@@ -158,19 +158,19 @@ func TestClientSpeaksTheContract(t *testing.T) {
 			return nil, err
 		},
 		"lease-renew": func(c *meshapi.Client, f meshapitest.Fixture) (any, error) {
-			return c.Renew(context.Background(), idOf(f.Path, 3), nil)
+			return c.Renew(context.Background(), idOf(f.Path, 3), nil, nil)
 		},
 		"lease-renew-turns": func(c *meshapi.Client, f meshapitest.Fixture) (any, error) {
 			var req meshapi.RenewRequest
 			decode(t, f.Request, &req)
-			return c.Renew(context.Background(), idOf(f.Path, 3), req.TurnsSeen)
+			return c.Renew(context.Background(), idOf(f.Path, 3), req.TurnsSeen, req.MessagesSeen)
 		},
 		// a one-shot job's renewal answers its turns with their kinds and
 		// senders (api ADR 001 amendment, threads: "Turns into any live job")
 		"lease-renew-turn-kinds": func(c *meshapi.Client, f meshapitest.Fixture) (any, error) {
 			var req meshapi.RenewRequest
 			decode(t, f.Request, &req)
-			resp, err := c.Renew(context.Background(), idOf(f.Path, 3), req.TurnsSeen)
+			resp, err := c.Renew(context.Background(), idOf(f.Path, 3), req.TurnsSeen, req.MessagesSeen)
 			if err == nil && (len(resp.Turns) != 2 || resp.Turns[0].Kind != meshapi.TurnKindInterrupt || resp.Turns[0].From != meshapi.TurnFromPerson ||
 				resp.Turns[1].Kind != meshapi.TurnKindNudge) {
 				t.Errorf("lease-renew-turn-kinds: %+v", resp)
@@ -178,7 +178,7 @@ func TestClientSpeaksTheContract(t *testing.T) {
 			return resp, err
 		},
 		"lease-renew-gone": func(c *meshapi.Client, f meshapitest.Fixture) (any, error) {
-			_, err := c.Renew(context.Background(), idOf(f.Path, 3), nil)
+			_, err := c.Renew(context.Background(), idOf(f.Path, 3), nil, nil)
 			if !meshapi.LeaseGone(err) || !strings.Contains(err.Error(), "lease_not_live") {
 				t.Errorf("lease-renew-gone: %v", err)
 			}

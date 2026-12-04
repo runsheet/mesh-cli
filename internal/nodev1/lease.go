@@ -614,11 +614,17 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 		servers map[string]any
 		sock    string
 		gate    *stopGate
+		msgGate *messageGate
 	)
 	if rs != nil {
-		gate = r.openStopGate(sb, filepath.Join(rs.dir, relayNodeSocket), fin, hb, rec)
+		nodeSock := filepath.Join(rs.dir, relayNodeSocket)
+		gate = r.openStopGate(sb, nodeSock, fin, hb, rec)
 		if gate != nil {
 			keep("the stop gate", func() error { gate.close(); return nil })
+		}
+		msgGate = r.openMessageGate(b.LeaseID, nodeSock)
+		if msgGate != nil {
+			keep("the message gate", func() error { msgGate.close(); return nil })
 		}
 		// the egress process is named to the actor and the supervisor the
 		// moment it starts, not once rs.open returns (relaypod.go)
@@ -628,7 +634,7 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 			}
 			r.setEgressStarting(b.LeaseID, pid)
 		}
-		if servers, err = rs.open(ctx, tools, observeBoth(fin.observe, tnt.observe), gate, account, sl, workspace, tnt.Tainted); err != nil {
+		if servers, err = rs.open(ctx, tools, observeBoth(fin.observe, tnt.observe), gate, msgGate, account, sl, workspace, tnt.Tainted); err != nil {
 			return outcome{err: fmt.Errorf("the lease's relay sidecar: %w", err), cause: context.Cause(ctx)}
 		}
 		if rs.egressCmd != nil && rs.egressCmd.Process != nil {
@@ -672,22 +678,33 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 		if gate != nil {
 			keep("the stop gate", func() error { gate.close(); return nil })
 		}
+		msgGate = r.openMessageGate(b.LeaseID, sock)
+		if msgGate != nil {
+			keep("the message gate", func() error { msgGate.close(); return nil })
+		}
 	}
+	mb.msgGate = msgGate
 	r.setSock(b.LeaseID, sock)
 	env := []string{"GIT_TERMINAL_PROMPT=0"}
 	if len(apiRules(b)) > 0 && rs == nil {
 		env = append(env, RelaySocketEnv+"="+sock)
 	}
 	prompt := promptWithRelay(b, sock, resumed)
-	settings := gate.sessionSettings(r.MeshBinary)
+	settings := mergeHookSettings(gate.sessionSettings(r.MeshBinary), msgGate.sessionSettings(r.MeshBinary))
 	var inPod PodRun
 	if rs != nil {
 		// the relay is the sidecar on the pod's loopback: the Stop hook,
-		// the servers, git, the model and the vendor API are all there
+		// the message hook, the servers, git, the model and the vendor
+		// API are all there
 		prompt = relayPrompt(b, leasePrompt(b, resumed))
-		if settings, err = lp.stopSettingsSidecar(gate); err != nil {
+		var stopSettings, msgSettings map[string]any
+		if stopSettings, err = lp.stopSettingsSidecar(gate); err != nil {
 			return outcome{err: err, cause: context.Cause(ctx)}
 		}
+		if msgSettings, err = lp.messageSettingsSidecar(msgGate); err != nil {
+			return outcome{err: err, cause: context.Cause(ctx)}
+		}
+		settings = mergeHookSettings(stopSettings, msgSettings)
 		gitBase := ""
 		if grant != nil {
 			gitBase = grant.Base()
@@ -698,12 +715,17 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 		}
 		pod = lp.name
 	} else if lp != nil {
-		// the pod has no mesh binary: its Stop hook is the node image's
-		// node on a shim in the HOME, on the gate's socket, which is in
-		// the mounted socket directory at its own path
-		if settings, err = lp.stopSettings(gate); err != nil {
+		// the pod has no mesh binary: its Stop and message hooks are the
+		// node image's node on shims in the HOME, on the gates' sockets,
+		// which are in the mounted socket directory at their own paths
+		var stopSettings, msgSettings map[string]any
+		if stopSettings, err = lp.stopSettings(gate); err != nil {
 			return outcome{err: err, cause: context.Cause(ctx)}
 		}
+		if msgSettings, err = lp.messageSettings(msgGate); err != nil {
+			return outcome{err: err, cause: context.Cause(ctx)}
+		}
+		settings = mergeHookSettings(stopSettings, msgSettings)
 		if servers, err = lp.podServers(servers, filepath.Dir(sock)); err != nil {
 			return outcome{err: err, cause: context.Cause(ctx)}
 		}

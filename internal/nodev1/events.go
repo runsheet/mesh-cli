@@ -75,6 +75,13 @@ func (r *Runtime) onEvent(e meshapi.NodeEvent) {
 			return
 		}
 		r.deliverTurn(t.LeaseID, meshapi.Turn{TurnID: t.TurnID, Seq: t.Seq, Kind: t.Kind, From: t.From}, "the event stream")
+	case meshapi.EventMessage:
+		var m meshapi.MessageEvent
+		if err := json.Unmarshal(e.Data, &m); err != nil || m.LeaseID == "" {
+			r.logf("nodev1: a message event names no lease: %s", e.Data)
+			return
+		}
+		r.deliverMessage(m.LeaseID, m, "the event stream")
 	default:
 		// pause is the actor node's (wave 3)
 		r.logf("nodev1: event %s ignored by this runtime", e.Event)
