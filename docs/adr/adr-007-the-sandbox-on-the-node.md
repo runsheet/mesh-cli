@@ -911,3 +911,45 @@ correct) while the wrong one is refused 401 before ever reaching it.
 `TestStatusLeaseLineSizesAHarnJobTheSameWay`: `TestStatusLeaseLineReportsLimitRequestNowAndPeak`'s
 same case, on a brief naming `harness.harn`, reports the identical
 limit, request, now and peak.
+
+## Amendment 2026-12-04: a device lane's spec carries its own `/dev/kvm`
+
+Goal `the-app-is-tested-on-an-emulator-lane-and-eas-from-mesh`. An
+Android emulator's own hardware acceleration needs `/dev/kvm` bound
+into its pod directly — a character device podman refuses as an
+ordinary bind `Mount` — and nothing in `AgentSpec` named a host device
+node at all.
+
+- **`AgentSpec.Devices`** (`internal/sandbox/runtime.go`) is a list of
+  host device paths, one `--device <path>` each, alongside the
+  existing `Mounts`: a device lane's session names `/dev/kvm` here
+  rather than as a `Mount`.
+- **`DeviceArgs`** (`internal/sandbox/podman.go`) builds those flags,
+  and `agentArgs` appends them right after `LimitArgs`, so a device
+  lane's pod gets both its `--device` flags and its own sizing from
+  the same spec.
+- **Sized the same as any other `AgentSpec`.** `Devices` names the
+  hardware a pod sees; `Limits` — its own `Memory`, `Limit` and
+  `Priority`, as the "a container is sized by its request, its limit
+  and its priority" amendment above already gives every spec — still
+  decides the pod's cgroup caps. A device lane sets both on its own
+  spec; neither reads from, or is shared with, a build kind's spec in
+  the same pod family.
+- **Nothing wires a caller's job kind to `Devices` yet.** As the
+  `Limit`/`Priority` amendment above left `sandbox.Limits` unwired
+  from a caller at first, this amendment is `internal/sandbox` alone:
+  `AgentSpec.Devices` and `DeviceArgs` exist and are tested, but no
+  job kind this node runs sets `Devices` today. Routing an emulator
+  job kind's brief onto a device-lane `AgentSpec` with `/dev/kvm` is a
+  later item of the same goal.
+
+### Tests
+
+`internal/sandbox/podman_test.go`'s
+`TestAgentArgsDeviceLanePassesKVMAndOwnLimits`: a spec naming
+`/dev/kvm` and its own 6g/12g/merge-path `Limits` gets `--device
+/dev/kvm` and a `--memory`/`--cgroup-conf` pair computed from that
+spec's own `Limits`, while a build spec beside it with no `Devices`
+gets no `--device` flag and keeps its own, smaller, memory guard —
+proving neither a device lane's device nor its sizing leaks onto a
+build spec sharing the same function.
