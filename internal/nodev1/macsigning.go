@@ -32,6 +32,14 @@ import (
 // it — for the session's own build tools (codesign, xcodebuild) to
 // read directly by path, and removed whole, the keychain included, the
 // moment the lease ends (goal acceptance check 3's credential half).
+// A bare path under the lease's job directory is not itself part of
+// its pod's own confinement (ADR-007's darwin amendment: a Seatbelt
+// profile's write rules, and a Podman pod's bind mounts, both name only
+// the session's declared Mounts, never its job directory whole), so
+// openLeasePod shares this directory onto the pod as its own named
+// mount (macSigningMount, podsession.go) the same way it shares the
+// lease's cache overlays — the material is confined to the lease's own
+// pod either way, not merely adjacent to it.
 
 // The four refs a mobile_build lease's access.mac_signing names, in no
 // particular order.

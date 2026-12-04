@@ -6,12 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"projectmesh.io/mesh-cli/internal/meshapi"
+	"projectmesh.io/mesh-cli/internal/sandbox"
 )
 
 // fakeMacKeychain stands in for securityKeychain where neither the
@@ -176,4 +178,72 @@ func TestMacSigningFetchesAndRemovesCredentials(t *testing.T) {
 			})
 		}
 	})
+}
+
+// A mobile_build lease's signing material is not merely a path under
+// its job directory: it is one of its own pod's declared Mounts
+// (macSigningMount, podsession.go), the same write-confined mechanism
+// its tenant cache overlays use, rather than a bare sibling of the
+// pod's HOME that neither a Podman bind mount nor DarwinRuntime's
+// Seatbelt write rules would ever name (goal
+// a-mac-node-builds-ios-and-android-apps, item 3, evaluation of attempt
+// 1's clause 1).
+func TestMacSigningDirIsTheLeasesPodsOwnMount(t *testing.T) {
+	rt := testRuntime(t)
+	ws := t.TempDir()
+	if out, err := exec.Command("git", "-C", ws, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	const leaseID = "lease-mac"
+	b := &meshapi.Brief{
+		JobID: "job-" + leaseID, LeaseID: leaseID, LeaseN: 1, Kind: "runsheet/mobile_build",
+		Product: "runsheet", Tenant: "acme", Resources: meshapi.Resources{CPUs: 1, MemGB: 1},
+		Access: &meshapi.Access{MacSigning: MacSigningRefs},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var closers []func() error
+	defer func() {
+		for _, c := range closers {
+			c()
+		}
+	}()
+	lp, err := rt.openLeasePod(ctx, b, ws, nil, func(_ string, c func() error) { closers = append(closers, c) })
+	if err != nil {
+		t.Fatalf("openLeasePod: %v", err)
+	}
+
+	dir := macSigningDir(rt.leaseDir(leaseID))
+	var found *sandbox.Mount
+	for _, m := range lp.sess.Mounts(ws) {
+		if m.Source == dir {
+			found = &m
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("the lease's signing directory %s is not one of its pod's own mounts: %+v", dir, lp.sess.Mounts(ws))
+	}
+	if found.Target != dir {
+		t.Fatalf("the signing mount's target %s != its source %s", found.Target, dir)
+	}
+	if found.ReadOnly {
+		t.Fatal("the signing mount is read-only; the lease's temporary keychain needs write access so it can be deleted")
+	}
+
+	// A lease with no mac signing in its access names no such mount at
+	// all: openLeasePod does not add one for every lease, only one that
+	// needs it.
+	lp2, err := rt.openLeasePod(ctx, &meshapi.Brief{
+		JobID: "job-plain", LeaseID: "lease-plain", LeaseN: 1, Kind: "validate",
+		Product: "runsheet", Tenant: "acme", Resources: meshapi.Resources{CPUs: 1, MemGB: 1},
+	}, ws, nil, func(_ string, c func() error) { closers = append(closers, c) })
+	if err != nil {
+		t.Fatalf("openLeasePod: %v", err)
+	}
+	for _, m := range lp2.sess.Mounts(ws) {
+		if m.Source == dir || strings.Contains(m.Source, "mac-signing") {
+			t.Fatalf("a lease with no mac signing access got a signing mount: %+v", m)
+		}
+	}
 }
