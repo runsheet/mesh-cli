@@ -234,6 +234,11 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 			closers[i]()
 		}
 	}()
+	// the macOS native lane admits only its trusted kinds: a lease of
+	// any other kind is refused before anything is minted (maclane.go)
+	if err := r.macLaneRefusal(b); err != nil {
+		return outcome{err: err}
+	}
 	// the session the brief's harness names: a lease on a harness outside
 	// its route, or one this node cannot start, is handed back naming the
 	// harness before anything is minted (harnessroute.go)

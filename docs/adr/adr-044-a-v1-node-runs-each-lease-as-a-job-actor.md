@@ -1463,3 +1463,51 @@ of lease loop:
   over the stream protocol, and the lease's own stall escalation sends
   an interrupt that reaches the running harn process before it moves
   the ladder's model and carries the turn on.
+
+## Amendment, 2026-12-04: the macOS native lane refuses any kind it does not trust
+
+Goal `a-mac-node-builds-ios-and-android-apps`, item 2 (mesh-specs
+ADR-021 "The macOS native lane"). A Mac mini runs `mesh node run
+--mac-lane`: it has no rootless Podman (this ADR's amendment of
+2026-10-30 assumes one for `--sandbox`; adr-007's darwin amendment
+gives the lane its own short-lived macOS user instead, with no pod and
+no sandboxed fallback), so a lease it cannot run on the node's own
+user, with nowhere else to run it, must never be claimed at all.
+
+- **The gate.** `--mac-lane` sets `Runtime.MacLane`
+  (`internal/nodev1/maclane.go`). With it set, every take this node
+  sends is unchanged — Mesh still offers it any kind the node's
+  `--connect` and routes admit — but each lease the gate's own kind
+  list, `Runtime.MacLaneTrustedKinds`, does not name (`shortKind(b.Kind)`,
+  the same prefix-stripped comparison `harnessroute.go`'s routes use)
+  is refused before anything else runs: `work()` (`lease.go`) and
+  `runActor` (`actorlease.go`, the job-actor path) both call
+  `Runtime.macLaneRefusal` as their very first step, ahead of
+  `sessionFor`, `actor.Start` and any `os.MkdirAll` of the lease's own
+  directory — so a refused lease never gets a lease directory, a pod,
+  a relay grant or a session of any kind. The refusal is a hand-back,
+  cause `cannot_run`, naming the kind and the lane's trusted kinds
+  (`"<kind> is not a trusted build kind for the macOS lane (trusted:
+  <kinds>)"`); the job keeps its place, offered again to a node that
+  trusts it (or has a sandboxed fallback this lane does not).
+  `MacLane` unset (every node but `--mac-lane` ones), the gate never
+  runs and every kind is unaffected.
+- **The kind list.** node.yaml's `v1.mac_lane.trusted_kinds`
+  (`ReadMacLaneTrustedKinds`, `maclane.go`) is the list: absent, or an
+  empty `v1.mac_lane` block, takes `DefaultMacLaneTrustedKinds`
+  (`["mobile_build"]` — an iOS or Android build needing Xcode or the
+  host's own toolchain directly, ADR-021's own example), the only kind
+  this ADR assumes a Mac mini need ever run unsandboxed; a configured,
+  non-empty list replaces the default outright rather than extending
+  it. `mesh node run --mac-lane` reads it once at startup
+  (`internal/commands/noderun.go`) from the same `node.yaml` path
+  every other v1 setting reads (`node.ConfigPath()`), logging the
+  trusted kinds it will run.
+- **The test.** `TestMacLaneRefusesAnUntrustedKind`
+  (`harnessroute_test.go`) offers a node running `--mac-lane` with no
+  `v1.mac_lane.trusted_kinds` override a `validate` lease, asserting it
+  is handed back `cannot_run` naming the kind and the default trusted
+  kinds, with no session ever started and no lease directory ever
+  created on disk; the same node then takes a `mobile_build` lease and
+  runs it to `finish`, confirming the gate is a kind allow-list, not a
+  blanket refusal of the lane.

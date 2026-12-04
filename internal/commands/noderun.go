@@ -76,6 +76,9 @@ var (
 	nodeRunRelaySidecar        bool
 	nodeRunValidateWithSession bool
 	nodeRunValidateNoDiagnosis bool
+	// the macOS native lane (ADR-021, goal
+	// a-mac-node-builds-ios-and-android-apps item 2): off by default
+	nodeRunMacLane bool
 	// nodeRunSandboxRuntime is the runtime --sandbox opens its pods on:
 	// rootless podman, substituted for a test double (sandbox.Fake) so a
 	// test can exercise --sandbox with no podman installed.
@@ -243,6 +246,15 @@ runs, and finish or hand back.`,
 				r, p := rt.Scheduler.ReserveOf(nodev1.ValidationReserveName), rt.Scheduler.PersonShareOf(nodev1.ValidationReserveName)
 				logger.Printf("nodev1: reserve: %g cpus, %g GB kept for %s alone, %g cpus, %g GB of it for people's pull requests", r.CPUs, r.MemGB, strings.Join(vr.Kinds, ", "), p.CPUs, p.MemGB)
 			}
+		}
+		rt.MacLane = nodeRunMacLane
+		if nodeRunMacLane {
+			trusted, err := nodev1.ReadMacLaneTrustedKinds(capPath)
+			if err != nil {
+				return fmt.Errorf("mesh node run: %w", err)
+			}
+			rt.MacLaneTrustedKinds = trusted
+			logger.Printf("nodev1: mac_lane: trusted kinds %s; a lease of any other kind is refused cannot_run before its lease directory or pod is made", strings.Join(trusted, ", "))
 		}
 		rt.Host, rt.Machine = nodeRunHost(logger)
 		rt.Actors = nodeRunActors
@@ -658,5 +670,6 @@ func init() {
 	f.BoolVar(&nodeRunValidateWithSession, "validate-with-session", false, "run each validate lease in a model session, as before 2026-11-25; by default the node builds the candidate, pushes it, runs every suite and writes the finish itself, with no model (ADR-044 amendment 2026-11-25)")
 	f.BoolVar(&nodeRunValidateNoDiagnosis, "validate-no-diagnosis", false, "start no session to diagnose a red validation the node ran itself; by default one session, on the kind's cheapest model, reads the red's evidence and adds a diagnosis, never changing the result")
 	f.BoolVar(&nodeRunSandbox, "sandbox", false, "with --actors, run each lease's session and its services (the checkout's .mesh/services.yml and the brief's pods) in a rootless podman pod of the lease's own, on node.yaml's sandbox settings and the brief's CPUs and memory; the relay is reached only through the lease's socket")
+	f.BoolVar(&nodeRunMacLane, "mac-lane", false, "the macOS native lane (ADR-021): a Mac mini has no rootless podman, so this node refuses, cannot_run, before any lease directory or pod is made, any lease of a kind outside node.yaml's v1.mac_lane.trusted_kinds (default mobile_build alone)")
 	nodeCmd.AddCommand(nodeRunCmd)
 }

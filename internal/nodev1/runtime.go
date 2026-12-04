@@ -117,6 +117,20 @@ type Runtime struct {
 	// trusts (harnessroute.go); nil, or either field blank, refuses
 	// every harn lease at claim, naming that no harn pin is configured.
 	HarnPin *HarnPin
+	// MacLane, set, runs this node's macOS native lane (`mesh node run
+	// --mac-lane`; ADR-021, goal a-mac-node-builds-ios-and-android-apps
+	// item 2, maclane.go): a lease of a kind MacLaneTrustedKinds does
+	// not name is refused cannot_run before its lease directory or pod
+	// is made, naming that the kind is not a trusted build kind for the
+	// macOS lane — a Mac mini with no rootless Podman (adr-007's darwin
+	// amendment) has no sandboxed fallback to run it in instead. Off,
+	// every kind is unaffected by this gate.
+	MacLane bool
+	// MacLaneTrustedKinds are the kinds (short names) MacLane admits;
+	// node.yaml's v1.mac_lane.trusted_kinds (maclane.go,
+	// ReadMacLaneTrustedKinds), or DefaultMacLaneTrustedKinds with none
+	// configured.
+	MacLaneTrustedKinds []string
 	// LatchkeyHTTP reaches Latchkey for a lease's session tokens and git
 	// tokens; a plain client when nil.
 	LatchkeyHTTP *http.Client

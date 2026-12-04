@@ -60,6 +60,14 @@ func (r *Runtime) runActor(ctx context.Context, tk *meshapi.Take, room *schedule
 	b, lease := tk.Brief, tk.Lease
 	id := lease.LeaseID
 	r.logf("nodev1: took lease %s of job %s (%s, %s/%s) as a job actor", id, b.JobID, b.Kind, b.Subject.Type, b.Subject.ID)
+	// the macOS native lane admits only its trusted kinds: a lease of any
+	// other kind is refused before its lease directory or pod is made
+	// (maclane.go)
+	if err := r.macLaneRefusal(b); err != nil {
+		room.Release()
+		r.handBack(id, meshapi.CauseCannotRun, err.Error(), "")
+		return
+	}
 	a, err := actor.Start(r.leaseDir(id), actor.Record{LeaseID: id, JobID: b.JobID, Kind: b.Kind})
 	if err != nil {
 		room.Release()

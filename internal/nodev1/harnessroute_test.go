@@ -273,6 +273,53 @@ func TestAHarnJobWithoutAPinIsRefused(t *testing.T) {
 	}
 }
 
+// A node running the macOS native lane (MacLane; ADR-021, goal
+// a-mac-node-builds-ios-and-android-apps item 2) refuses any job kind
+// its trusted_kinds does not name, before any lease directory or pod is
+// made: handed back cannot_run naming that the kind is not a trusted
+// build kind for the macOS lane, with no session ever run. The same
+// node runs a lease of a trusted kind (the default trusted_kinds'
+// mobile_build) through to completion, with no refusal.
+func TestMacLaneRefusesAnUntrustedKind(t *testing.T) {
+	sess := finishingSession("claude-haiku-4-5")
+	g := newRig(t, sess)
+	g.rt.MacLane = true
+
+	untrusted := g.offer(t, func(b *meshapi.Brief) { b.Kind = "runsheet/validate" })
+	if err := run(t, g, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	lease := g.fake.LeaseOf(untrusted)
+	if got := g.fake.Ended(lease); got != "hand-back" {
+		t.Fatalf("the lease ended %q, want hand-back", got)
+	}
+	var hb meshapi.HandBackRequest
+	json.Unmarshal(g.fake.Calls("hand-back")[0].Body, &hb)
+	if hb.Cause != meshapi.CauseCannotRun {
+		t.Fatalf("handed back %q (%s), want %q", hb.Cause, hb.Reason, meshapi.CauseCannotRun)
+	}
+	if !strings.Contains(hb.Reason, "validate") || !strings.Contains(hb.Reason, "not a trusted build kind for the macOS lane") {
+		t.Fatalf("the reason %q does not name the untrusted kind", hb.Reason)
+	}
+	if len(sess.specs) != 0 {
+		t.Fatalf("a lease handed back before its session ran %d session(s)", len(sess.specs))
+	}
+	if _, err := os.Stat(filepath.Join(g.work, "leases", lease)); !os.IsNotExist(err) {
+		t.Fatalf("the refused lease's directory exists: %v", err)
+	}
+
+	trusted := g.offer(t, func(b *meshapi.Brief) { b.Kind = "runsheet/mobile_build" })
+	if err := run(t, g, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.fake.Ended(g.fake.LeaseOf(trusted)); got != "finish" {
+		t.Fatalf("the trusted lease ended %q, hand-backs %s", got, g.fake.Calls("hand-back"))
+	}
+	if len(sess.specs) != 1 {
+		t.Fatalf("the trusted lease ran %d session(s), want 1", len(sess.specs))
+	}
+}
+
 // A finished lease's usage report carries its provenance: the harness
 // its session ran on, the model provider (the account's vendor) and the
 // model — a Codex lease on an openai account names codex, openai and its
