@@ -180,14 +180,17 @@ func TestMacSigningFetchesAndRemovesCredentials(t *testing.T) {
 	})
 }
 
-// A mobile_build lease's signing material is not merely a path under
-// its job directory: it is one of its own pod's declared Mounts
-// (macSigningMount, podsession.go), the same write-confined mechanism
-// its tenant cache overlays use, rather than a bare sibling of the
-// pod's HOME that neither a Podman bind mount nor DarwinRuntime's
-// Seatbelt write rules would ever name (goal
+// A mobile_build lease that actually opens a pod (openLeasePod,
+// r.Pods != nil — today, a Podman-sandboxed lease, never a --mac-lane
+// one, which calls openLeasePod not at all) has its signing material
+// as one of that pod's own declared Mounts (macSigningMount,
+// podsession.go), the same write-confined mechanism its tenant cache
+// overlays use, rather than a bare sibling of the pod's HOME its mount
+// set would never otherwise name (goal
 // a-mac-node-builds-ios-and-android-apps, item 3, evaluation of attempt
-// 1's clause 1).
+// 1's clause 1). A --mac-lane lease's own confinement, which opens no
+// pod at all, is macsigning.go's own doc comment and
+// TestMacSigningFetchesAndRemovesCredentials, not this test.
 func TestMacSigningDirIsTheLeasesPodsOwnMount(t *testing.T) {
 	rt := testRuntime(t)
 	ws := t.TempDir()
