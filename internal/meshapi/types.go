@@ -29,16 +29,34 @@ type Resources struct {
 
 // RegisterRequest is POST /v1/nodes: the node as it starts.
 type RegisterRequest struct {
-	Name          string   `json:"name"`
-	Version       string   `json:"version"`
-	OS            string   `json:"os"`
-	Arch          string   `json:"arch"`
-	Harnesses     []string `json:"harnesses"`
-	Tools         []string `json:"tools"`
+	Name      string   `json:"name"`
+	Version   string   `json:"version"`
+	OS        string   `json:"os"`
+	Arch      string   `json:"arch"`
+	Harnesses []string `json:"harnesses"`
+	Tools     []Tool   `json:"tools"`
+	// GPU is the host's first GPU, nvidia-smi's model and total VRAM;
+	// nil on a host nvidia-smi does not find a GPU on.
+	GPU           *GPU     `json:"gpu,omitempty"`
 	CapacityTotal Capacity `json:"capacity_total"`
 	// SigningKey is the node's public key its ToolRecords are signed
 	// with: "ed25519:<base64 raw key>".
 	SigningKey string `json:"signing_key"`
+}
+
+// Tool is one toolchain the node found on PATH at register, with the
+// version its own command printed ("" when it prints none that can be
+// read from it).
+type Tool struct {
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"`
+}
+
+// GPU is one GPU a node's registration reports: the model nvidia-smi
+// names and its total VRAM in megabytes.
+type GPU struct {
+	Model  string `json:"model"`
+	VRAMMB int    `json:"vram_mb"`
 }
 
 // Node is Mesh's answer to a registration.
