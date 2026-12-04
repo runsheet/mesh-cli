@@ -25,6 +25,10 @@ import (
 // conflicted apply_onto, move the session up the lease's ladder through
 // its mailbox (PR 2.11). A tool the node does not have never reaches
 // here: work hands the lease back tool_unavailable first (causes.go).
+// check_messages (mb's own message gate, messagehook.go) is the same
+// fast lane a Claude Code session's PreToolUse/PostToolUse hook asks,
+// opened to any harness through an explicit tool call instead; a lease
+// with no mailbox never wires it (a validate lease, serveValidate).
 // suites, set, runs run_suite's steps in the lease's pod; nil runs them
 // on the host only on a node explicitly unsandboxed (hostSuites), and
 // otherwise work hands the lease back tool_unavailable (podsuites.go).
@@ -123,6 +127,12 @@ func (r *Runtime) nodeTools(b *meshapi.Brief, grant *gitrelay.Grant, workspace s
 				}
 			}
 			out = append(out, sr.Tool())
+		case nodetools.CheckMessagesTool:
+			if mb == nil {
+				r.logf("nodev1: lease %s: the kind names node tool %q with no mailbox to check", b.LeaseID, name)
+				continue
+			}
+			out = append(out, (&nodetools.CheckMessages{Pending: mb.msgGate.take}).Tool())
 		case EscalateTool:
 			// the lease's own session's, by the harness its brief names
 			// (harnessroute.go)

@@ -46,9 +46,10 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
   framework ADR-041 described, now `internal/nodetools`' and
   `internal/nodev1`'s shared plumbing rather than
   `internal/jobresult`'s) serves it, and `push.go`, `handback.go`,
-  `progress.go`, `stopsuite.go`, `runsuite.go` and `applyonto.go` are its
-  siblings — the node's own tools (`push`, `hand_back`, `progress`,
-  `run_suite`, `apply_onto`) a job session calls directly. `push` to
+  `progress.go`, `stopsuite.go`, `runsuite.go`, `applyonto.go` and
+  `checkmessages.go` are its siblings — the node's own tools (`push`,
+  `hand_back`, `progress`, `run_suite`, `apply_onto`, `check_messages`)
+  a job session calls directly. `push` to
   the job's own `push_to` (never another ref) first strips any
   `Co-Authored-By: Claude <noreply@anthropic.com>` trailer from the
   commits not yet on the remote (`trailer.go`), keeping every tree,
@@ -71,7 +72,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
   own `guidance`, published to Mesh and fetched with the brief; the
   node runs no kind-specific contract on top of it beyond the one
   finish-schema check (above) and the node's own tools (`push`,
-  `hand_back`, `progress`, `run_suite`, `apply_onto`, `result`). What a
+  `hand_back`, `progress`, `run_suite`, `apply_onto`, `check_messages`,
+  `result`). What a
   kind's guidance should say, and what a product's catalogue validates
   before publishing it, is `internal/catalogue`'s and the product's own
   concern, not this node's; see ADR-044 and the Mesh v1 node spec for
@@ -436,8 +438,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
     `guidance` and `finish_schema` are the product's, fetched with the
     brief; the node runs no kind-specific prompt contract of its own
     beyond the one finish-schema check and its own tools (`push`,
-    `hand_back`, `progress`, `run_suite`, `apply_onto`, `result` —
-    `internal/nodetools`).
+    `hand_back`, `progress`, `run_suite`, `apply_onto`, `check_messages`,
+    `result` — `internal/nodetools`).
   - The relay (`internal/egress`, `internal/gitrelay`,
     `internal/relaysidecar`): a job's own sidecar terminates TLS for
     the hosts a rule names (ADR-045), injects the credentials the job

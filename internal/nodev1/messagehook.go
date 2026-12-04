@@ -85,13 +85,20 @@ func (g *messageGate) offer(text, hops string) {
 	g.pending, g.hops = text, hops
 }
 
+// pop takes the pending message, once, clearing it; "" when there is
+// none, shared by decide (the hook's lane) and take (check_messages').
+func (g *messageGate) pop() (text, hops string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	text, hops = g.pending, g.hops
+	g.pending, g.hops = "", ""
+	return text, hops
+}
+
 // decide answers one ask: the pending message, once, with seen_at
 // appended to its hops line and logged; {} when there is none.
 func (g *messageGate) decide() messageAnswer {
-	g.mu.Lock()
-	text, hops := g.pending, g.hops
-	g.pending, g.hops = "", ""
-	g.mu.Unlock()
+	text, hops := g.pop()
 	if text == "" {
 		return messageAnswer{}
 	}
@@ -100,6 +107,29 @@ func (g *messageGate) decide() messageAnswer {
 			g.leaseID, hops, time.Now().UTC().Format(time.RFC3339Nano))
 	}
 	return messageAnswer{Decision: "block", Reason: text}
+}
+
+// take is check_messages' own lane for the same pending message
+// (checkmessages.go, internal/nodetools): a harness with no
+// PreToolUse/PostToolUse hook to ask the gate still reaches it through
+// an explicit tool call instead, logged the same way as decide but
+// naming check_messages as what got it. A nil gate (one that could not
+// open) answers nothing pending, so the tool still works, degraded to
+// what the mailbox's own turn carries by the end of the session's turn
+// in flight.
+func (g *messageGate) take() (string, bool) {
+	if g == nil {
+		return "", false
+	}
+	text, hops := g.pop()
+	if text == "" {
+		return "", false
+	}
+	if g.logf != nil {
+		g.logf("nodev1: lease %s: the message gate handed the pending message to check_messages; %s seen_at %s",
+			g.leaseID, hops, time.Now().UTC().Format(time.RFC3339Nano))
+	}
+	return text, true
 }
 
 // open serves the gate on dir's message socket.
