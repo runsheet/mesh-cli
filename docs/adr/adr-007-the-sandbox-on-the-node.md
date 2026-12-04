@@ -1,5 +1,5 @@
 ---
-summary: How mesh-cli implements mesh-specs ADR 007 — the node image carrying Postgres and headless Chromium beside Go, Node and Python (scripts/image-tools-check.sh run in it by TestImageToolsE2E), internal/sandbox's Runtime (Podman, a test Fake) runs claude in a per-session pod with two mounts, an allow-listed env passed to podman by name, node.yaml's flat sandbox keys (mode, cpus, memory, pids, services_cpus, services_memory, registries, image), a mode left out following `podman --version` while an explicit on fails closed at start, a limit kill (OOM, pids, the runtime's timeout backstop) released as the node's condition with the heartbeat's reason, service sidecars started and health-checked in the session's pod before the agent (a required one failing releases the claim, an optional one is a note), the node image (images/node/Containerfile, embedded) pulled for the new version before a self-update swaps or `mesh node update` drains — a failed pull an updateError with no drain and no swap, the pull on a registry credential the platform brokers (`nodeRegistryToken`) written to a temporary auth.json passed by --authfile and removed after, `sandbox.image: build` building it locally — the pod mapping the host user onto the image's declared user (`--userns keep-id:uid=<image uid>,gid=<image gid>`, 1000 when it declares none; podman 4.3 or later), a session's HOME, pod, containers and volumes removed on every way it ends — `Session.Close` sure of the HOME (RemoveAll, then u+w, then `podman unshare rm -rf`) and logging what it could not remove — and a node start sweeping (`sandbox.Sweep`) the mesh-home dirs no running container mounts, the mesh pods with no running container and the exited mesh containers an earlier process left, a sandboxed Outlive session's pod its unit — the agent run detached (`podman run -d`, streams on `<workdir>.session/` files), `state.json` naming the pod, container and HOME, the pod and HOME left standing when the node lets go, kept by the start-up sweep, and reattached by the adopting node, so a sandboxed node's self-update no longer drains — and, amended 2026-10-17, a Codex session (an evaluation, its preflight, the second opinion) in its own pod from the image's codex with the same two mounts, CODEX_HOME at `$HOME/.codex` inside the session HOME, the allow-listed env by name, the preflight run in that pod, and the evaluator built from the image on a sandboxed node, logged once at start — and, amended 2026-12-01, harn pinned by version and sha256 checksum in the node image alongside claude and codex, a node with no pin configured refusing a harn lease at claim; channel mode still not sandboxed.
+summary: How mesh-cli implements mesh-specs ADR 007 — the node image carrying Postgres and headless Chromium beside Go, Node and Python (scripts/image-tools-check.sh run in it by TestImageToolsE2E), internal/sandbox's Runtime (Podman, a test Fake) runs claude in a per-session pod with two mounts, an allow-listed env passed to podman by name, node.yaml's flat sandbox keys (mode, cpus, memory, pids, services_cpus, services_memory, registries, image), a mode left out following `podman --version` while an explicit on fails closed at start, a limit kill (OOM, pids, the runtime's timeout backstop) released as the node's condition with the heartbeat's reason, service sidecars started and health-checked in the session's pod before the agent (a required one failing releases the claim, an optional one is a note), the node image (images/node/Containerfile, embedded) pulled for the new version before a self-update swaps or `mesh node update` drains — a failed pull an updateError with no drain and no swap, the pull on a registry credential the platform brokers (`nodeRegistryToken`) written to a temporary auth.json passed by --authfile and removed after, `sandbox.image: build` building it locally — the pod mapping the host user onto the image's declared user (`--userns keep-id:uid=<image uid>,gid=<image gid>`, 1000 when it declares none; podman 4.3 or later), a session's HOME, pod, containers and volumes removed on every way it ends — `Session.Close` sure of the HOME (RemoveAll, then u+w, then `podman unshare rm -rf`) and logging what it could not remove — and a node start sweeping (`sandbox.Sweep`) the mesh-home dirs no running container mounts, the mesh pods with no running container and the exited mesh containers an earlier process left, a sandboxed Outlive session's pod its unit — the agent run detached (`podman run -d`, streams on `<workdir>.session/` files), `state.json` naming the pod, container and HOME, the pod and HOME left standing when the node lets go, kept by the start-up sweep, and reattached by the adopting node, so a sandboxed node's self-update no longer drains — and, amended 2026-10-17, a Codex session (an evaluation, its preflight, the second opinion) in its own pod from the image's codex with the same two mounts, CODEX_HOME at `$HOME/.codex` inside the session HOME, the allow-listed env by name, the preflight run in that pod, and the evaluator built from the image on a sandboxed node, logged once at start — and, amended 2026-12-01, harn pinned by version and sha256 checksum in the node image alongside claude and codex, a node with no pin configured refusing a harn lease at claim; channel mode still not sandboxed; and, amended 2026-12-04, a darwin Runtime for a Mac mini with no Podman — a lease's own short-lived macOS user, made and deleted with dscl and confined by a sandbox-exec profile written fresh per run — weaker than the Linux rootless-pod lane's network and resource isolation, on purpose, for now.
 status: accepted
 ---
 
@@ -953,3 +953,82 @@ spec's own `Limits`, while a build spec beside it with no `Devices`
 gets no `--device` flag and keeps its own, smaller, memory guard —
 proving neither a device lane's device nor its sizing leaks onto a
 build spec sharing the same function.
+
+## Amendment 2026-12-04: a darwin Runtime, a lease's own short-lived macOS user
+
+Goal `a-mac-node-builds-ios-and-android-apps`, item 1. A Mac mini has
+no rootless Podman to put a lease in — Podman's pod, user namespace
+and nftables story is Linux's alone — and building or testing a native
+iOS or Android app wants the host's own Xcode and Android SDK, not a
+container at all. `internal/sandbox/darwin.go`'s `DarwinRuntime`
+(`//go:build darwin`) is this lane's `Runtime`:
+
+- **CreatePod makes a dscl account**, not a pod: a `mesh-<pod>` user at
+  an unused uid from 510000 up (`nextFreeUID`, read from `dscl . -list
+  /Users UniqueID`), `AuthenticationAuthority ;DisabledUser;` and
+  `UserShell /usr/bin/false` so nothing can log into it interactively,
+  and its own home and temp directories under
+  `DarwinRuntime.HomesRoot` (`DefaultDarwinHomesRoot`,
+  `/var/mesh/homes`, when unset), both owned by the new uid.
+- **RunAgent and StartAgent run the agent's command as that uid
+  directly** — `cmd.SysProcAttr.Credential` on the child process, no
+  `su`/`sudo` needed, since the runtime already runs as root to manage
+  `dscl` — under `sandbox-exec` (Seatbelt), a fresh profile written for
+  every run (`sandboxProfile`): broad reads, writes confined to the
+  pod's own home, temp and whatever `AgentSpec.Mounts` it was given
+  (read-write unless a `Mount` is `ReadOnly`), network left open. The
+  environment is forced onto the pod's own `HOME` and `TMPDIR`
+  (`darwinAgentEnv`) whatever the caller's own `AgentSpec.Env` guessed,
+  since only this runtime knows the account it made.
+- **Remove deletes the dscl account and both directories**
+  (`removeUser`); a pod already removed, or never made, is not an
+  error, since `Session.Close` calls `Remove` unconditionally on every
+  way a session ends, sandboxed or not.
+- **`internal/sandbox/darwin_other.go`** (`//go:build !darwin`) is
+  `NewDarwinRuntime`'s stub everywhere else, a plain `ErrDarwinOnly`,
+  so the rest of `internal/sandbox`, and every non-darwin build of
+  mesh-cli, keep compiling with no `dscl` or `sandbox-exec` call ever
+  linked in.
+
+**Weaker than the Linux lane, on purpose, for now.** Podman's pod gets
+its own user namespace, cgroup limits (`Limits`) and an
+nftables-enforced network — the LAN, loopback and the host all
+refused, only 80/443 and the DNS forwarder open ("Network enforcement"
+above). The darwin lane has none of that: `Limits` is not read at all,
+the Seatbelt profile allows every outbound connection (`(allow
+network*)`), and the isolation is one Unix uid apart from the operator
+plus whatever the profile's `subpath` rules refuse on disk — a process
+running as that uid can still read every other uid's world-readable
+file on the box, and nothing stops it reaching the LAN or the host.
+Confining a build to its own home, temp and mounts, and keeping it off
+the node's own operator account, is this amendment's whole job; being
+ADR 007's network and resource isolation on a Mac mini is a later
+item's. `AddSidecar`, `ExecSidecar`, `ProbeTCP`, `ListContainers`,
+`ListPods`, `RemoveContainer` and `ImageExec` all answer one plain
+error, `errDarwinNoContainers`: there is no service sidecar, no image
+and no container store on this lane, only the one ephemeral user a pod
+is. `RemoveTree` is a plain `os.RemoveAll`: unlike Podman's rootless
+store, where the pod's mapped subuids own files the node user cannot
+remove itself, this runtime already runs as root, so nothing a pod's
+uid wrote is ever out of its own reach.
+
+**Wired to nothing yet.** As the `Devices` amendment above left
+`AgentSpec.Devices` unwired from a caller, this amendment is
+`internal/sandbox` alone: `DarwinRuntime` exists and is tested, but no
+node start-up path picks it over `Podman` yet; routing a Mac mini's
+`mesh node run` onto it is a later item of the same goal.
+
+### Tests
+
+`internal/sandbox/darwin_test.go`'s `TestDarwinRuntimeUserLifecycle`
+(`//go:build darwin`, skipped off root, so it is not compiled on Linux
+at all): creates a pod, runs `whoami`/`$HOME` as its own agent
+command, and checks both are the pod's own account and home rather
+than the operator's or root's; then removes the pod and checks `dscl .
+-list /Users` no longer names the account and its home and temp
+directories are gone from disk.
+`internal/sandbox/darwin_other_test.go`'s
+`TestNewDarwinRuntimeRefusesOffDarwin` (`//go:build !darwin`) proves
+`NewDarwinRuntime`'s stub on every platform the darwin lane does not
+run on, including the Linux validation sandbox that attests this
+change.
