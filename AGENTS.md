@@ -353,6 +353,38 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
     tenant's alone; `mesh node status` and `nodev1.Status.ToolCache`
     report every tenant's Terraform cache dirs' combined byte size and
     this node's lifetime hit/miss count.
+  - `internal/nodev1/pressure.go`: the kind-aware, priority-ordered
+    sibling to `hostGate` (above) — `PressureSettings` (node.yaml's
+    `v1.pressure`, read by `ReadPressureSettings` in config.go the way
+    `ReadValidationReserve` reads `v1.validation_reserve`) names
+    `CPUSomeAvg10Max` (default 40%) and `MemFullAvg10Max` (default 5%)
+    past which the host's CPU `some` or memory `full` PSI avg10 is read
+    as under pressure once sustained past `Window` (default 30s), a
+    `PressurePriority` ordering of job kinds low to high (`librarian`,
+    `herald` and `research` lowest, `validate` and `evaluate` highest
+    by default), and `CPUFloor`/`MemFloor` (default `build`/`validate`)
+    naming the lowest-ranked kind each resource still admits under its
+    own pressure. `PressureGate.Admit(kind)` is "" when a new take of
+    kind may proceed, else why not: a resource sustained over its
+    settings refuses every kind ranked below that resource's floor and
+    admits the floor and everything ranked at or above it — so under
+    memory pressure `build` and `plan` give way while `validate` and
+    `evaluate` still run, and under CPU pressure (whose floor sits
+    lower, at `build`) only the background kinds below it, such as
+    `librarian`, give way. `PressureSettings.Freezable(kind)` is a
+    second, independent setting, node.yaml's `v1.pressure.freezable`
+    map: every kind — including every `harness.AllJobKinds` entry and
+    the Claude Code and Codex session kinds — reads as not freezable
+    with no entry set, since nothing pauses a lease mid-run yet; it
+    names which kinds a later item's freeze may pause, and plays no
+    part in `Admit`'s own refusal. `CgroupPSIReader` reads one lease's
+    own cgroup's `memory.pressure` and `cpu.pressure` (`<root>/sys/fs/
+    cgroup/<cgroup path>/…`) into the same `PSIReading` some/full
+    avg10/avg60 shape `MachineReading` uses for the host, independent
+    of it — `cpu.pressure` carries no `full` line, as the kernel's own
+    never does — behind the `PSISource` interface `PressureGate` reads
+    from, so a test fakes pressure with no `/proc` or cgroupfs of its
+    own.
   - `internal/actor`: a lease's own job actor (wave 3) — states
     taken → preparing → running → reporting → releasing → done,
     persisted as `actor.json` in the lease's own job directory;
