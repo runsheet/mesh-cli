@@ -27,14 +27,27 @@ var (
 	serviceUnattended bool
 	serviceArgs       []string
 	serviceEnv        []string
+	// nodeServiceInstallBeforeApply is a test seam: set, it is called
+	// with the built ServiceSpec right after the credential gate and
+	// before any OS call (WriteFile, launchctl, systemctl); returning
+	// true stops RunE there, with nil — the same way noderun.go's
+	// nodeRunBeforeRun lets a test inspect what RunE built without ever
+	// touching a real service manager.
+	nodeServiceInstallBeforeApply func(node.ServiceSpec) bool
 )
 
 var nodeServiceInstallCmd = &cobra.Command{
 	Use:   "install",
 	Short: "Install and start the service (stops a running one first); --unattended and --arg pass flags to node run",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if _, err := node.LoadConfig(); err != nil {
-			return err
+		// a v1 node (`mesh node run`) registers on the machine credential
+		// alone (noderun.go's own tokenSource check): the service it
+		// installs needs nothing more, so this gate must not be the v0
+		// Config's full registration (node.LoadConfig), which `mesh node
+		// login` alone never satisfies and which a pure v1 node never
+		// otherwise needs.
+		if _, err := tokenSource(); err != nil {
+			return fmt.Errorf("mesh node service install: no machine credential (run `mesh node login`): %w", err)
 		}
 		exe, err := os.Executable()
 		if err != nil {
@@ -55,6 +68,9 @@ var nodeServiceInstallCmd = &cobra.Command{
 		spec.Env = append(spec.Env, serviceEnv...)
 		if len(spec.Env) > 0 {
 			fmt.Printf("Environment carried into the service: %s\n", strings.Join(spec.Env, " "))
+		}
+		if nodeServiceInstallBeforeApply != nil && nodeServiceInstallBeforeApply(spec) {
+			return nil
 		}
 		switch runtime.GOOS {
 		case "darwin":
