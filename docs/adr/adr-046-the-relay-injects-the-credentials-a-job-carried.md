@@ -625,3 +625,62 @@ not the placeholder and refused the upload `credential_preset`.
 tests the matching and its edges. `TestWranglerDeploysAWorkerWithAssetsThroughTheRelay`
 (`internal/nodev1`) replays wrangler's sequence through a lease's relay
 to a fake Cloudflare.
+
+## Amendment 2026-12-04: mobile signing material is the one credential kind that goes on disk, not through the relay (goal a-mac-node-builds-ios-and-android-apps, item 3)
+
+A `mobile_build` lease's signing certificate, its unlocking password,
+its mobile provisioning profile and the password for the lease's own
+temporary keychain (`access.mac_signing`, the four refs of
+`internal/nodev1.MacSigningRefs`) are never an `egress.InjectRule` on
+the lease's tunnel the way point 3 above puts every other carried
+credential: codesign and xcodebuild read a certificate and a
+provisioning profile as files and a keychain by path, not as a header,
+a bearer or a query parameter a relay could rewrite onto an HTTP
+request, and a signing identity has no host to inject it toward in the
+first place. This is the one exception to this ADR's own invariant
+("a v1 lease's job never holds a bare credential of its own ... never
+on disk ... never in the job's own pod", mesh-cli AGENTS.md): each ref
+is still asked of Latchkey's `for-job` route on the lease's session
+token, exactly as point 2 above asks for a Secret or a mint's
+connection, and a ref Latchkey will not give still hands the lease
+back `credential_timeout` or `product` before anything is written
+(`nodev1.fetchMacSigning`, mirroring `injectFailed`) — but what
+Latchkey gives back is then written to disk, once, rather than held in
+the relay's memory alone.
+
+1. **Where it lands.** `fetchMacSigning` writes the provisioning
+   profile and imports the certificate into a fresh keychain
+   (`macKeychain.Create`/`Import`) under `macSigningDir(leaseDir)`, a
+   directory of the lease's own job directory (`leaseDir`,
+   `internal/nodev1.Runtime.leaseDir`) — never the node's own
+   environment, never a log line, and removed whole, the keychain
+   included, the moment the lease ends (`keep`'s release). The bare
+   certificate file is removed as soon as its identity is in the
+   keychain, before the lease's session ever starts.
+2. **Confined to the lease's own pod, not merely adjacent to it.** A
+   bare path under a lease's job directory is not, on its own, part of
+   that lease's pod: neither a Podman bind mount nor `DarwinRuntime`'s
+   Seatbelt write rules (ADR-007's darwin amendment) name a session's
+   whole job directory, only its declared `sandbox.Mount`s (its
+   workspace, its HOME, and whatever a caller shares with
+   `Session.ShareMount`). `openLeasePod` (`internal/nodev1/podsession.go`)
+   therefore shares `macSigningDir` onto the lease's pod as its own
+   named mount (`macSigningMount`) the same way it shares a tenant's
+   cache overlays — so the signing material a sandboxed lease's build
+   tools read is inside the one pod this lease's session runs in, on
+   every runtime this ADR's sandbox package supports, not a path that
+   merely happens to sit next to that pod's HOME on the host.
+3. **The test.** `TestMacSigningFetchesAndRemovesCredentials`
+   (`internal/nodev1/macsigning_test.go`) fetches all four refs from a
+   fake Latchkey, asserts the profile and the imported keychain are
+   readable during the lease and gone, the keychain's own deletion
+   included, the moment it ends; its second case has the fake refuse
+   the certificate's ref and asserts the lease is handed back before
+   any session runs, with the cause naming the refusal's kind, the
+   same two causes `inject_test.go`'s `TestInject*` cases use for a
+   carried credential. `TestMacSigningDirIsTheLeasesPodsOwnMount`
+   opens a `mobile_build` lease's pod directly and asserts the signing
+   directory is one of that pod's own `sandbox.Mount`s, writable, with
+   no such mount for a lease whose access names no signing material —
+   proving the material's confinement is the pod's own mount set, not
+   merely a path this package's own functions agree on.

@@ -427,6 +427,20 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
   the rule's requests until one succeeds. See ADR-045 (the relay's TLS
   termination for named hosts) and ADR-047 (git-host routing per the
   job's brief) for the rest of the tunnel this rides.
+  A `mobile_build` lease's signing material (`access.mac_signing`,
+  ADR-046's amendment of 2026-12-04) is this invariant's one carve-out:
+  a certificate, a provisioning profile and a keychain are files and a
+  keychain path codesign/xcodebuild read directly, not a header or a
+  query parameter the relay could inject onto a request, so each of the
+  four refs is still asked of Latchkey on the lease's session token
+  the same way (a refusal still hands the lease back `credential_timeout`
+  or `product` before anything is written, `nodev1.fetchMacSigning`),
+  but what comes back is written once to disk, under the lease's own
+  job directory, and shared onto the lease's own pod as one of its
+  declared `sandbox.Mount`s (`macSigningMount`,
+  `internal/nodev1/podsession.go`) rather than held in the relay's
+  memory — removed whole, the keychain included, the moment the lease
+  ends.
   `mesh mcp`'s work tools (a legacy, gateway-backed path, still live)
   have a fallback of their own: they call the platform's hosted
   `mesh_claim`, `mesh_progress`, `mesh_ask`, `mesh_finish` and
