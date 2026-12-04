@@ -32,14 +32,25 @@ import (
 // it — for the session's own build tools (codesign, xcodebuild) to
 // read directly by path, and removed whole, the keychain included, the
 // moment the lease ends (goal acceptance check 3's credential half).
-// A bare path under the lease's job directory is not itself part of
-// its pod's own confinement (ADR-007's darwin amendment: a Seatbelt
-// profile's write rules, and a Podman pod's bind mounts, both name only
-// the session's declared Mounts, never its job directory whole), so
-// openLeasePod shares this directory onto the pod as its own named
-// mount (macSigningMount, podsession.go) the same way it shares the
-// lease's cache overlays — the material is confined to the lease's own
-// pod either way, not merely adjacent to it.
+//
+// A lease that actually runs in a pod (openLeasePod, podsession.go —
+// any Podman-sandboxed mobile_build lease, whatever OS the node runs)
+// has this directory shared onto that pod as its own named mount
+// (macSigningMount), the same write-confined mechanism its tenant cache
+// overlays get, rather than a bare sibling of the pod's HOME that
+// neither a Podman bind mount nor a Seatbelt profile's write rules
+// would otherwise name. A --mac-lane lease opens no pod at all
+// (maclane.go; ADR-021 decision 2, confirmed against this code
+// 2026-12-04: a trusted-kind lease runs exactly as any other
+// unsandboxed session does, no new isolation primitive for macOS) — for
+// it, this directory is simply a path under the lease's own job
+// directory on the host, 0700 with 0600 files inside it, readable by
+// the node's own operator account and by nothing else: the same
+// confinement ADR 006 and ADR-021 decision 3 already give any
+// unsandboxed session's credentials, no stronger, so another lease's
+// session running concurrently as that same account on the same mini
+// could still read it for as long as it lives. Removed whole either
+// way the moment the lease ends.
 
 // The four refs a mobile_build lease's access.mac_signing names, in no
 // particular order.

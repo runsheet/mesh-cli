@@ -490,9 +490,13 @@ const (
 // profile under, made an explicit, write-confined mount of the lease's
 // own pod rather than a bare path under its job directory the pod's own
 // mount set never names — the same mechanism tenantCacheMount and
-// buildCacheMount use, and the one DarwinRuntime's Seatbelt profile and
-// a Podman pod's bind mounts both honour (goal
-// a-mac-node-builds-ios-and-android-apps, item 3).
+// buildCacheMount use. This only applies to a lease openLeasePod itself
+// opens a pod for (r.Pods != nil — today, a Podman-sandboxed
+// mobile_build lease); a --mac-lane lease never calls openLeasePod at
+// all (maclane.go, lease.go) and so gets no such mount — see
+// macsigning.go's own doc comment for what confines its signing
+// material there instead (goal a-mac-node-builds-ios-and-android-apps,
+// item 3).
 const macSigningMount = "mac signing"
 
 // tenantCacheEnv are the environment variables leaseCacheMounts sets

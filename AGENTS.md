@@ -436,11 +436,18 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
   the same way (a refusal still hands the lease back `credential_timeout`
   or `product` before anything is written, `nodev1.fetchMacSigning`),
   but what comes back is written once to disk, under the lease's own
-  job directory, and shared onto the lease's own pod as one of its
-  declared `sandbox.Mount`s (`macSigningMount`,
+  job directory, removed whole, the keychain included, the moment the
+  lease ends. A lease that opens a pod (`Runtime.Pods` set — today, a
+  Podman-sandboxed `mobile_build` lease) has that directory shared onto
+  it as one of its declared `sandbox.Mount`s (`macSigningMount`,
   `internal/nodev1/podsession.go`) rather than held in the relay's
-  memory — removed whole, the keychain included, the moment the lease
-  ends.
+  memory; a `--mac-lane` lease opens no pod at all (ADR-021 decision 2:
+  a trusted-kind lease runs exactly as any other unsandboxed session
+  does, no new isolation primitive for macOS), so for it the directory
+  is simply a path under the lease's own job directory on the host,
+  0700 with 0600 files, read only by the node's own operator account —
+  the same confinement ADR 006 and ADR-021 decision 3 already give any
+  unsandboxed session's credentials, no stronger.
   `mesh mcp`'s work tools (a legacy, gateway-backed path, still live)
   have a fallback of their own: they call the platform's hosted
   `mesh_claim`, `mesh_progress`, `mesh_ask`, `mesh_finish` and

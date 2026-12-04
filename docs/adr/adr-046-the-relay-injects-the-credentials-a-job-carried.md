@@ -657,30 +657,44 @@ the relay's memory alone.
    included, the moment the lease ends (`keep`'s release). The bare
    certificate file is removed as soon as its identity is in the
    keychain, before the lease's session ever starts.
-2. **Confined to the lease's own pod, not merely adjacent to it.** A
-   bare path under a lease's job directory is not, on its own, part of
-   that lease's pod: neither a Podman bind mount nor `DarwinRuntime`'s
-   Seatbelt write rules (ADR-007's darwin amendment) name a session's
-   whole job directory, only its declared `sandbox.Mount`s (its
-   workspace, its HOME, and whatever a caller shares with
-   `Session.ShareMount`). `openLeasePod` (`internal/nodev1/podsession.go`)
-   therefore shares `macSigningDir` onto the lease's pod as its own
-   named mount (`macSigningMount`) the same way it shares a tenant's
-   cache overlays — so the signing material a sandboxed lease's build
-   tools read is inside the one pod this lease's session runs in, on
-   every runtime this ADR's sandbox package supports, not a path that
-   merely happens to sit next to that pod's HOME on the host.
+2. **Confined to the lease's own pod when it has one — not, today, for
+   `--mac-lane`.** A bare path under a lease's job directory is not,
+   on its own, part of that lease's pod: neither a Podman bind mount
+   nor `DarwinRuntime`'s Seatbelt write rules (ADR-007's darwin
+   amendment) name a session's whole job directory, only its declared
+   `sandbox.Mount`s (its workspace, its HOME, and whatever a caller
+   shares with `Session.ShareMount`). `openLeasePod`
+   (`internal/nodev1/podsession.go`) therefore shares `macSigningDir`
+   onto the lease's pod as its own named mount (`macSigningMount`) the
+   same way it shares a tenant's cache overlays — but `openLeasePod`
+   only runs for a lease whose `Runtime.Pods` is set
+   (`internal/nodev1/lease.go`), which today means a Podman-sandboxed
+   `mobile_build` lease, never a `--mac-lane` one: `mesh node run
+   --mac-lane` never sets `Pods` (`internal/commands/noderun.go`), and
+   ADR-021 decision 2 — confirmed against this code 2026-12-04 — keeps
+   it that way on purpose: a trusted-kind lease runs exactly as any
+   other unsandboxed session does, no new isolation primitive for
+   macOS. So for the lane this item is named for, the signing material
+   is not inside any pod; it is a plain path under the lease's own job
+   directory on the host, 0700 with 0600 files inside it, read only by
+   the node's own operator account — the same confinement ADR 006 and
+   ADR-021 decision 3 already give any unsandboxed session's
+   credentials, no stronger, and no weaker than the rest of that
+   lease's own workspace gets. A future item that opens a
+   `DarwinRuntime`-backed pod for `--mac-lane` would make this point
+   true there too; until then, this paragraph describes the
+   Podman-sandboxed case only.
 3. **The test.** `TestMacSigningFetchesAndRemovesCredentials`
-   (`internal/nodev1/macsigning_test.go`) fetches all four refs from a
-   fake Latchkey, asserts the profile and the imported keychain are
+   (`internal/nodev1/macsigning_test.go`) runs a `--mac-lane`
+   `mobile_build` lease — no pod — against a fake Latchkey: it fetches
+   all four refs, asserts the profile and the imported keychain are
    readable during the lease and gone, the keychain's own deletion
    included, the moment it ends; its second case has the fake refuse
    the certificate's ref and asserts the lease is handed back before
    any session runs, with the cause naming the refusal's kind, the
    same two causes `inject_test.go`'s `TestInject*` cases use for a
    carried credential. `TestMacSigningDirIsTheLeasesPodsOwnMount`
-   opens a `mobile_build` lease's pod directly and asserts the signing
-   directory is one of that pod's own `sandbox.Mount`s, writable, with
-   no such mount for a lease whose access names no signing material —
-   proving the material's confinement is the pod's own mount set, not
-   merely a path this package's own functions agree on.
+   opens a `mobile_build` lease's pod directly (the Podman-sandboxed
+   case point 2 describes) and asserts the signing directory is one of
+   that pod's own `sandbox.Mount`s, writable, with no such mount for a
+   lease whose access names no signing material.
