@@ -226,6 +226,7 @@ func agentArgs(mode string, pod Pod, spec AgentSpec, mounts []Mount) []string {
 		"--cap-drop", "all", "--security-opt", "no-new-privileges",
 		"--pull", "missing", "--unsetenv-all"}
 	args = append(args, LimitArgs(spec.Limits)...)
+	args = append(args, DeviceArgs(spec.Devices)...)
 	if spec.TimeoutSeconds > 0 {
 		args = append(args, "--timeout", strconv.Itoa(spec.TimeoutSeconds))
 	}
@@ -288,6 +289,17 @@ func TmpfsArgs(mounts []Tmpfs) []string {
 			opts += ",size=" + m.Size
 		}
 		args = append(args, "--tmpfs", m.Path+":"+opts+",mode=1777")
+	}
+	return args
+}
+
+// DeviceArgs are a container's `--device <path>` flags, one per entry
+// of spec.Devices: a host device node bound in directly, as a bind
+// mount cannot be for a character device such as /dev/kvm.
+func DeviceArgs(devices []string) []string {
+	var args []string
+	for _, d := range devices {
+		args = append(args, "--device", d)
 	}
 	return args
 }
