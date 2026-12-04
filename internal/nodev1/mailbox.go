@@ -11,11 +11,13 @@ import (
 // Every v1 job runs in a streaming session, its input held open (Mesh v1
 // spec, "Streaming sessions everywhere"; PR 2.10). A lease's Mailbox is
 // how anything of the node reaches the live session: a thread's turn off
-// the node's event stream, an escalation from a node tool (red,
-// conflict, asked) or the session's own stall, and the product's answer
-// to the finish tool, after which a one-shot job's input closes. The
-// session's loop (ClaudeSession) is the mailbox's one reader. Cancelling
-// is the lease's ctx, not a message: it stops the session at once.
+// the node's event stream, a queued message off the same stream (any
+// lease's own, apart from a thread's turns; messages.go), an escalation
+// from a node tool (red, conflict, asked) or the session's own stall,
+// and the product's answer to the finish tool, after which a one-shot
+// job's input closes. The session's loop (ClaudeSession) is the
+// mailbox's one reader. Cancelling is the lease's ctx, not a message:
+// it stops the session at once.
 
 // mailboxSize bounds the messages waiting for the session's loop.
 const mailboxSize = 32
@@ -65,6 +67,13 @@ type Mailbox struct {
 	// (turns.go), for a lease whose brief names a turn tool or a thread;
 	// nil for any other lease.
 	turns *turnLedger
+	// messages is the record of the queued messages the lease's session
+	// was given (messages.go): every lease's own, unlike turns.
+	messages *messageLedger
+	// msgGate is the lease's message gate (messagehook.go), the fast
+	// lane for the same queued messages over a PreToolUse/PostToolUse
+	// hook; nil for a lease whose gate could not open.
+	msgGate *messageGate
 	// closed closes once the session loop closed the session's input.
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -72,7 +81,7 @@ type Mailbox struct {
 
 // NewMailbox is an empty mailbox.
 func NewMailbox() *Mailbox {
-	return &Mailbox{ch: make(chan Message, mailboxSize), finished: make(chan struct{}), closed: make(chan struct{})}
+	return &Mailbox{ch: make(chan Message, mailboxSize), finished: make(chan struct{}), closed: make(chan struct{}), messages: newMessageLedger()}
 }
 
 // Post leaves m for the session; a full mailbox refuses it, and so does

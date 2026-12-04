@@ -234,13 +234,16 @@ func leasePath(leaseID, route string) string {
 	return "/v1/leases/" + url.PathEscape(leaseID) + "/" + route
 }
 
-// Renew extends a lease: POST /v1/leases/{id}/renew {turns_seen?}. A
-// thread's lease names how far its session has the thread, and Mesh
-// answers the turns above that (projectmesh-io/api ADR 001 amendment,
-// threads: "Acknowledged turns"); nil says nothing of turns.
-func (c *Client) Renew(ctx context.Context, leaseID string, turnsSeen *int64) (*RenewResponse, error) {
+// Renew extends a lease: POST /v1/leases/{id}/renew {turns_seen?,
+// messages_seen?}. A thread's lease names how far its session has the
+// thread, and Mesh answers the turns above that (projectmesh-io/api ADR
+// 001 amendment, threads: "Acknowledged turns"); nil says nothing of
+// turns. Every lease names how far its session has its queued messages
+// the same way, and nil for messagesSeen says nothing of them either.
+func (c *Client) Renew(ctx context.Context, leaseID string, turnsSeen, messagesSeen *int64) (*RenewResponse, error) {
 	var out RenewResponse
-	if _, _, err := c.do(ctx, http.MethodPost, leasePath(leaseID, "renew"), RenewRequest{TurnsSeen: turnsSeen}, &out); err != nil {
+	req := RenewRequest{TurnsSeen: turnsSeen, MessagesSeen: messagesSeen}
+	if _, _, err := c.do(ctx, http.MethodPost, leasePath(leaseID, "renew"), req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

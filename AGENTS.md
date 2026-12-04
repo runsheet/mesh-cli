@@ -318,6 +318,67 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
     account tracking read either harness the same way; see
     `docs/event-format.md` for the event types and fields each side
     carries, and what Codex has no equivalent for.
+  - `internal/nodev1/mailbox.go` + `messages.go`: a lease's `Mailbox`
+    is how anything of the node reaches its live session, and
+    `ClaudeSession`'s loop is its one reader. A queued message is the
+    node event stream's `message` event (`meshapi.EventMessage`, the
+    SSE default name; `meshapi.MessageEvent`), carried over the node's
+    one stream connection — never a second one — and, for a message
+    the stream missed (it was down, or reconnecting, when Mesh queued
+    it), in the next renewal's answer: the renewal says
+    `messages_seen`, Mesh answers `messages` above it and
+    `messages_through`, the same backstop a thread's turns use
+    (`turns.go`), but every lease's own, needing no thread, turn tool,
+    hook or check-messages tool; a Mesh that refuses `messages_seen`
+    (400) is renewed again without it, `turns_seen` kept, and its
+    messages come over the stream alone. The lease's `messageLedger` gives the
+    session each seq once, in order, whichever path brought it first.
+    Each hop is timestamped: Mesh's `queued_at` and `sent_at` on the
+    event, the node's received and mailbox times logged beside them
+    (`messageHops`), and Mesh's `delivered_at` once a renewal's
+    `messages_seen` acks it. A text message goes in as a new user turn,
+    read when the session's turn in flight ends at the latest; a stop
+    (`kind: stop`, `meshapi.MessageKindStop`) carries no text and is
+    `MsgInterrupt` alone, stopping the turn in flight at once — a long
+    command included — without the session reading anything. Every
+    turn the loop sends the session is also fed to the transcript's
+    `OnLine`, as the `{"type":"user",…}` line it wrote, since the
+    upload otherwise hears only the session's own output.
+  - `internal/nodev1/stophook.go` + `messagehook.go`: two Claude Code
+    hooks, each a per-lease gate serving its own socket in the lease's
+    socket directory (`stopSocketName`/`messageSocketName`, one byte,
+    beside the sessionproxy's own), named in the session's `--settings`.
+    The Stop hook (`StopHookCommand`, `stopGate`) is finish enforcement
+    (projectmesh-io/api ADR 001 amendment, mesh-specs gap 1): claude
+    runs it every time the session would end its turn, and while the
+    kind's finish tool has not answered, the gate refuses — naming the
+    tool still owed — for `DefaultStopRefusals` refusals, after which it
+    lets the session stop and the node checks its last message against
+    the kind's `finish_schema` (settle.go) itself. The message hook
+    (`MessageHookCommand`, `messageGate`) is modeled on it directly —
+    same gate shape, same socket-in-the-lease's-directory siting, same
+    "a hook that cannot reach the gate changes nothing" failure mode —
+    but is not enforcement: it is a second, faster lane for a message
+    `mailbox.go` already queued for the session's own turn-boundary
+    read, so a harness with neither hook still gets the message by the
+    end of its turn in flight either way (mailbox.go, above). Run as
+    both `PreToolUse` and `PostToolUse`, it asks the gate between the
+    session's own sequential tool calls — not just at the turn's end —
+    and a pending message answers once, to whichever hook asks first,
+    as `{"decision":"block","reason":<the message text>}`: claude reads
+    `reason` as feedback to weigh before its next tool call, same as the
+    Stop gate's own refusal text, even though neither hook's "block"
+    actually blocks anything by itself. The moment the gate hands a
+    message to a hook this way, it logs `messageHops`' own line again
+    with `seen_at <RFC3339Nano>` appended, so the hook lane's own delivery
+    time sits beside `queued_at`/`sent_at`/`received_at`/`mailbox_at`
+    without disturbing `messageHops`' pinned format. A pod with a relay
+    sidecar reaches both gates over the sidecar's loopback, forwarded
+    unchanged (`relaysidecar.Node`'s `Stop`/`Message` handlers); a pod
+    with no mesh binary and no sidecar runs each as the node image's
+    `node` on a shim script written into the session's HOME, dialing
+    the gate's socket directly since the socket directory is mounted
+    into the pod unchanged.
   - `internal/nodev1/cachemount.go`: every lease's pod opens onto a
     warm cache (`leaseCacheMounts`, called from `podsession.go`'s
     `openLeasePod`, wave 0, not gated behind the actor flag). A

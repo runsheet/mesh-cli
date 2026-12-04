@@ -296,6 +296,15 @@ func (c *ClaudeSession) loop(ctx context.Context, s *session.Session, spec Sessi
 			c.logf("nodev1: lease %s: a turn for the session: %v", spec.Label, err)
 			return err
 		}
+		if spec.OnLine != nil {
+			// the transcript upload hears only the session's own output
+			// (OnLine's doc comment); a turn sent to its input is never in
+			// that output, so it goes in here, the same line Send wrote
+			// (session.Send's own {"type":"user",...} shape).
+			if line, err := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}}); err == nil {
+				spec.OnLine(line)
+			}
+		}
 		inFlight++
 		busy()
 		return nil
