@@ -379,12 +379,12 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
     names which kinds a later item's freeze may pause, and plays no
     part in `Admit`'s own refusal. `CgroupPSIReader` reads one lease's
     own cgroup's `memory.pressure` and `cpu.pressure` (`<root>/sys/fs/
-    cgroup/<cgroup path>/…`) into the same `PSIReading` some/full
-    avg10/avg60 shape `MachineReading` uses for the host, independent
-    of it — `cpu.pressure` carries no `full` line, as the kernel's own
-    never does — behind the `PSISource` interface `PressureGate` reads
-    from, so a test fakes pressure with no `/proc` or cgroupfs of its
-    own.
+    cgroup/<cgroup path>/…`) into `PSIReading`, a fuller some/full
+    avg10/avg60 shape decoded today only by `CgroupPSIReader` — distinct
+    from `MachineReading`'s own some-only fields for the host — `cpu.
+    pressure` carries no `full` line, as the kernel's own never does —
+    behind the `PSISource` interface `PressureGate` reads from, so a
+    test fakes pressure with no `/proc` or cgroupfs of its own.
   - `internal/actor`: a lease's own job actor (wave 3) — states
     taken → preparing → running → reporting → releasing → done,
     persisted as `actor.json` in the lease's own job directory;
