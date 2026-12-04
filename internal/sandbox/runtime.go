@@ -4,8 +4,10 @@
 // its CPU, memory and processes are capped, and its network reaches the
 // public internet but not the LAN or the host.
 //
-// Runtime is the container runtime; Podman is the one ADR 007 chose and
-// Fake records what would have run, for tests.
+// Runtime is the container runtime; Podman is the one ADR 007 chose on
+// Linux, DarwinRuntime (darwin.go, ADR 007's darwin amendment) runs a
+// lease as its own short-lived macOS user on a Mac mini, which has no
+// Podman, and Fake records what would have run, for tests.
 package sandbox
 
 import (
