@@ -98,6 +98,14 @@ type AgentSpec struct {
 	Workdir string
 	// Mounts are the only host paths the container sees.
 	Mounts []Mount
+	// Devices are host device nodes (such as "/dev/kvm") made available
+	// inside the container, one `--device` each: a device lane's own
+	// session, an Android emulator needing kvm's hardware acceleration
+	// among them, names its device here rather than as a Mount, which
+	// podman refuses for a character device. Limits, not this field,
+	// still sizes the container: a device lane's own Memory, Limit and
+	// Priority on Limits apply exactly as any other spec's do.
+	Devices []string
 	// Env is the container's whole environment (KEY=VALUE); nothing is
 	// inherited from the node's process or the image.
 	Env     []string

@@ -81,6 +81,45 @@ func TestLimitArgsSetsCgroupFromRequestLimitAndPriority(t *testing.T) {
 	}
 }
 
+// A device lane's spec — one naming /dev/kvm for an Android emulator's
+// own hardware acceleration — gets a `--device` for it, and is sized
+// from its own Memory and Limit, exactly as
+// TestLimitArgsSetsCgroupFromRequestLimitAndPriority proves for an
+// ordinary spec's Limits: never a build kind's own request and limit.
+func TestAgentArgsDeviceLanePassesKVMAndOwnLimits(t *testing.T) {
+	const sixGiB = 6 << 30
+	const twelveGiBInMiB = "12288m"
+
+	pod := Pod{Name: "p"}
+	spec := AgentSpec{Name: "a", Image: "img", Devices: []string{"/dev/kvm"},
+		Limits: Limits{Memory: "6g", Limit: "12g", Priority: PriorityMergePath}}
+	args := AgentRunArgs(pod, spec)
+
+	if got := flagValues(args, "--device"); !slices.Equal(got, []string{"/dev/kvm"}) {
+		t.Fatalf("--device = %v, want [/dev/kvm]", got)
+	}
+
+	if got := flagValues(args, "--cgroup-conf"); !slices.Equal(got, []string{
+		"memory.high=" + strconv.Itoa(sixGiB), "cpu.weight=200",
+	}) {
+		t.Fatalf("cgroup-conf = %v, want the device lane's own 6g/merge-path, not a build spec's", got)
+	}
+	if got := flagValues(args, "--memory"); len(got) != 1 || got[0] != twelveGiBInMiB {
+		t.Fatalf("--memory = %v, want the device lane's own limit %s", got, twelveGiBInMiB)
+	}
+
+	// A build spec beside it, with no devices and a different size,
+	// proves the device lane's args came from its own spec, not a
+	// build kind's shared default.
+	buildArgs := AgentRunArgs(pod, AgentSpec{Name: "b", Image: "img", Limits: Limits{Memory: "1g", Priority: PriorityBuild}})
+	if got := flagValues(buildArgs, "--device"); got != nil {
+		t.Fatalf("a build spec with no Devices got --device %v", got)
+	}
+	if got := flagValues(buildArgs, "--memory"); len(got) != 1 || got[0] == twelveGiBInMiB {
+		t.Fatalf("--memory = %v, want the build spec's own 1g guard, not the device lane's 12g", got)
+	}
+}
+
 // weightOf is the number in a "cpu.weight=<n>" --cgroup-conf value.
 func weightOf(t *testing.T, conf string) int {
 	t.Helper()
