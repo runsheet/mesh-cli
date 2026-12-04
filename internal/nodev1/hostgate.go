@@ -110,6 +110,16 @@ type MachineProbe interface {
 // take loop, before r.API.Take — never against a lease already running,
 // which is left to finish whatever the host does meanwhile. Nil Machine
 // never gates.
+//
+// It weighs every kind alike: a hot host backs off the whole node
+// (reservedOnly aside), never more one kind than another. PressureGate
+// (pressure.go) is the kind-aware sibling a later item's admission loop
+// asks beside it: once a resource PressureSettings names has stood
+// under pressure past its window, PressureGate.Admit refuses a new
+// take of a kind ranked below that resource's floor in
+// PressurePriority, and admits one ranked at or above it — so the
+// node's lowest-priority kinds give way first rather than every kind
+// giving way at once.
 func (r *Runtime) hostGate() string {
 	if r.Machine == nil {
 		return ""
