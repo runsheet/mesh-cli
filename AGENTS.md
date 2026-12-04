@@ -344,6 +344,41 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
     turn the loop sends the session is also fed to the transcript's
     `OnLine`, as the `{"type":"user",…}` line it wrote, since the
     upload otherwise hears only the session's own output.
+  - `internal/nodev1/stophook.go` + `messagehook.go`: two Claude Code
+    hooks, each a per-lease gate serving its own socket in the lease's
+    socket directory (`stopSocketName`/`messageSocketName`, one byte,
+    beside the sessionproxy's own), named in the session's `--settings`.
+    The Stop hook (`StopHookCommand`, `stopGate`) is finish enforcement
+    (projectmesh-io/api ADR 001 amendment, mesh-specs gap 1): claude
+    runs it every time the session would end its turn, and while the
+    kind's finish tool has not answered, the gate refuses — naming the
+    tool still owed — for `DefaultStopRefusals` refusals, after which it
+    lets the session stop and the node checks its last message against
+    the kind's `finish_schema` (settle.go) itself. The message hook
+    (`MessageHookCommand`, `messageGate`) is modeled on it directly —
+    same gate shape, same socket-in-the-lease's-directory siting, same
+    "a hook that cannot reach the gate changes nothing" failure mode —
+    but is not enforcement: it is a second, faster lane for a message
+    `mailbox.go` already queued for the session's own turn-boundary
+    read, so a harness with neither hook still gets the message by the
+    end of its turn in flight either way (mailbox.go, above). Run as
+    both `PreToolUse` and `PostToolUse`, it asks the gate between the
+    session's own sequential tool calls — not just at the turn's end —
+    and a pending message answers once, to whichever hook asks first,
+    as `{"decision":"block","reason":<the message text>}`: claude reads
+    `reason` as feedback to weigh before its next tool call, same as the
+    Stop gate's own refusal text, even though neither hook's "block"
+    actually blocks anything by itself. The moment the gate hands a
+    message to a hook this way, it logs `messageHops`' own line again
+    with `seen_at <RFC3339Nano>` appended, so the hook lane's own delivery
+    time sits beside `queued_at`/`sent_at`/`received_at`/`mailbox_at`
+    without disturbing `messageHops`' pinned format. A pod with a relay
+    sidecar reaches both gates over the sidecar's loopback, forwarded
+    unchanged (`relaysidecar.Node`'s `Stop`/`Message` handlers); a pod
+    with no mesh binary and no sidecar runs each as the node image's
+    `node` on a shim script written into the session's HOME, dialing
+    the gate's socket directly since the socket directory is mounted
+    into the pod unchanged.
   - `internal/nodev1/cachemount.go`: every lease's pod opens onto a
     warm cache (`leaseCacheMounts`, called from `podsession.go`'s
     `openLeasePod`, wave 0, not gated behind the actor flag). A
