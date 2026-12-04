@@ -9,15 +9,19 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // The event types a node's stream carries (Mesh v1 spec, "Node API":
-// SSE carrying cancel, turn, pause and drain).
+// SSE carrying cancel, turn, pause, drain and message). EventMessage is
+// also the stream's own default: an event with no event field at all
+// (the SSE spec's "message") is read as one, so Mesh need not name it.
 const (
-	EventCancel = "cancel"
-	EventTurn   = "turn"
-	EventPause  = "pause"
-	EventDrain  = "drain"
+	EventCancel  = "cancel"
+	EventTurn    = "turn"
+	EventPause   = "pause"
+	EventDrain   = "drain"
+	EventMessage = "message"
 )
 
 // NodeEvent is one server-sent event of the node's stream: its type and
@@ -50,6 +54,35 @@ type TurnEvent struct {
 	Kind    string `json:"kind,omitempty"`
 	From    string `json:"from,omitempty"`
 }
+
+// MessageEvent is a queued message's data: a lease's mailbox, apart
+// from a thread's turns (the Mesh v1 node spec, "A message reaches a
+// working agent"). Mesh queues it the moment it is sent and the event
+// stream carries it at once; a message the stream missed (it was down
+// when the message was queued) reaches the lease instead in the answer
+// of its next renewal, the same backstop a turn uses. A message with
+// Kind "" is text, sent to the session as a new user turn; one with
+// Kind MessageKindStop carries no text — it interrupts the session's
+// turn in flight, at once, needing no read.
+//
+// Each hop is timestamped: QueuedAt when Mesh queued it, SentAt when
+// Mesh put it on the stream or in a renewal's answer; the node logs when
+// it received the message and when it reached the lease's mailbox, and
+// Mesh records delivered_at once a renewal's messages_seen acks it.
+type MessageEvent struct {
+	LeaseID   string    `json:"lease_id"`
+	JobID     string    `json:"job_id"`
+	MessageID string    `json:"message_id"`
+	Seq       int64     `json:"seq"`
+	Kind      string    `json:"kind,omitempty"`
+	Text      string    `json:"text,omitempty"`
+	QueuedAt  time.Time `json:"queued_at,omitzero"`
+	SentAt    time.Time `json:"sent_at,omitzero"`
+}
+
+// MessageKindStop is a queued message with no text: a stop, interrupting
+// the session's turn in flight and needing no read.
+const MessageKindStop = "stop"
 
 // maxEventLine bounds one line of the stream.
 const maxEventLine = 1 << 20
