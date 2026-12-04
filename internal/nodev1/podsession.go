@@ -261,6 +261,10 @@ func (r *Runtime) openLeasePod(ctx context.Context, b *meshapi.Brief, workspace 
 		sess.ShareMount(label, m)
 	}
 	sess.SetExtraEnv(cacheEnv)
+	if macSigningNeeded(b) {
+		dir := macSigningDir(sb.TempDir)
+		sess.ShareMount(macSigningMount, sandbox.Mount{Source: dir, Target: dir})
+	}
 	closeSess := func() error {
 		if err := sess.Close(); err != nil {
 			r.logf("nodev1: lease %s: %s", b.LeaseID, sandbox.CloseLine(b.LeaseID, err))
@@ -479,6 +483,21 @@ const (
 	tenantCacheMount = "tenant cache"
 	buildCacheMount  = "build cache"
 )
+
+// macSigningMount is openLeasePod's ShareMount label for a mobile_build
+// lease's signing material (macsigning.go): the directory fetchMacSigning
+// wrote the certificate's temporary keychain and the provisioning
+// profile under, made an explicit, write-confined mount of the lease's
+// own pod rather than a bare path under its job directory the pod's own
+// mount set never names — the same mechanism tenantCacheMount and
+// buildCacheMount use. This only applies to a lease openLeasePod itself
+// opens a pod for (r.Pods != nil — today, a Podman-sandboxed
+// mobile_build lease); a --mac-lane lease never calls openLeasePod at
+// all (maclane.go, lease.go) and so gets no such mount — see
+// macsigning.go's own doc comment for what confines its signing
+// material there instead (goal a-mac-node-builds-ios-and-android-apps,
+// item 3).
+const macSigningMount = "mac signing"
 
 // tenantCacheEnv are the environment variables leaseCacheMounts sets
 // for the tenant cache alone (cachemount.go's overlays' envVar), never

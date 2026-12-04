@@ -625,3 +625,76 @@ not the placeholder and refused the upload `credential_preset`.
 tests the matching and its edges. `TestWranglerDeploysAWorkerWithAssetsThroughTheRelay`
 (`internal/nodev1`) replays wrangler's sequence through a lease's relay
 to a fake Cloudflare.
+
+## Amendment 2026-12-04: mobile signing material is the one credential kind that goes on disk, not through the relay (goal a-mac-node-builds-ios-and-android-apps, item 3)
+
+A `mobile_build` lease's signing certificate, its unlocking password,
+its mobile provisioning profile and the password for the lease's own
+temporary keychain (`access.mac_signing`, the four refs of
+`internal/nodev1.MacSigningRefs`) are never an `egress.InjectRule` on
+the lease's tunnel the way point 3 above puts every other carried
+credential: codesign and xcodebuild read a certificate and a
+provisioning profile as files and a keychain by path, not as a header,
+a bearer or a query parameter a relay could rewrite onto an HTTP
+request, and a signing identity has no host to inject it toward in the
+first place. This is the one exception to this ADR's own invariant
+("a v1 lease's job never holds a bare credential of its own ... never
+on disk ... never in the job's own pod", mesh-cli AGENTS.md): each ref
+is still asked of Latchkey's `for-job` route on the lease's session
+token, exactly as point 2 above asks for a Secret or a mint's
+connection, and a ref Latchkey will not give still hands the lease
+back `credential_timeout` or `product` before anything is written
+(`nodev1.fetchMacSigning`, mirroring `injectFailed`) — but what
+Latchkey gives back is then written to disk, once, rather than held in
+the relay's memory alone.
+
+1. **Where it lands.** `fetchMacSigning` writes the provisioning
+   profile and imports the certificate into a fresh keychain
+   (`macKeychain.Create`/`Import`) under `macSigningDir(leaseDir)`, a
+   directory of the lease's own job directory (`leaseDir`,
+   `internal/nodev1.Runtime.leaseDir`) — never the node's own
+   environment, never a log line, and removed whole, the keychain
+   included, the moment the lease ends (`keep`'s release). The bare
+   certificate file is removed as soon as its identity is in the
+   keychain, before the lease's session ever starts.
+2. **Confined to the lease's own pod when it has one — not, today, for
+   `--mac-lane`.** A bare path under a lease's job directory is not,
+   on its own, part of that lease's pod: neither a Podman bind mount
+   nor `DarwinRuntime`'s Seatbelt write rules (ADR-007's darwin
+   amendment) name a session's whole job directory, only its declared
+   `sandbox.Mount`s (its workspace, its HOME, and whatever a caller
+   shares with `Session.ShareMount`). `openLeasePod`
+   (`internal/nodev1/podsession.go`) therefore shares `macSigningDir`
+   onto the lease's pod as its own named mount (`macSigningMount`) the
+   same way it shares a tenant's cache overlays — but `openLeasePod`
+   only runs for a lease whose `Runtime.Pods` is set
+   (`internal/nodev1/lease.go`), which today means a Podman-sandboxed
+   `mobile_build` lease, never a `--mac-lane` one: `mesh node run
+   --mac-lane` never sets `Pods` (`internal/commands/noderun.go`), and
+   ADR-021 decision 2 — confirmed against this code 2026-12-04 — keeps
+   it that way on purpose: a trusted-kind lease runs exactly as any
+   other unsandboxed session does, no new isolation primitive for
+   macOS. So for the lane this item is named for, the signing material
+   is not inside any pod; it is a plain path under the lease's own job
+   directory on the host, 0700 with 0600 files inside it, read only by
+   the node's own operator account — the same confinement ADR 006 and
+   ADR-021 decision 3 already give any unsandboxed session's
+   credentials, no stronger, and no weaker than the rest of that
+   lease's own workspace gets. A future item that opens a
+   `DarwinRuntime`-backed pod for `--mac-lane` would make this point
+   true there too; until then, this paragraph describes the
+   Podman-sandboxed case only.
+3. **The test.** `TestMacSigningFetchesAndRemovesCredentials`
+   (`internal/nodev1/macsigning_test.go`) runs a `--mac-lane`
+   `mobile_build` lease — no pod — against a fake Latchkey: it fetches
+   all four refs, asserts the profile and the imported keychain are
+   readable during the lease and gone, the keychain's own deletion
+   included, the moment it ends; its second case has the fake refuse
+   the certificate's ref and asserts the lease is handed back before
+   any session runs, with the cause naming the refusal's kind, the
+   same two causes `inject_test.go`'s `TestInject*` cases use for a
+   carried credential. `TestMacSigningDirIsTheLeasesPodsOwnMount`
+   opens a `mobile_build` lease's pod directly (the Podman-sandboxed
+   case point 2 describes) and asserts the signing directory is one of
+   that pod's own `sandbox.Mount`s, writable, with no such mount for a
+   lease whose access names no signing material.
