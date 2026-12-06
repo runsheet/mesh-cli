@@ -688,21 +688,29 @@ type Thread struct {
 
 // RenewRequest is POST /v1/leases/{id}/renew's body. TurnsSeen is, for
 // a thread's lease, the newest seq at or below which its session has
-// every turn: Mesh acks those and answers the ones above.
+// every turn: Mesh acks those and answers the ones above. MessagesSeen
+// is every lease's own: the newest seq at or below which its session
+// has every queued message, turns and messages acked apart from one
+// another.
 type RenewRequest struct {
-	TurnsSeen *int64 `json:"turns_seen,omitempty"`
+	TurnsSeen    *int64 `json:"turns_seen,omitempty"`
+	MessagesSeen *int64 `json:"messages_seen,omitempty"`
 }
 
 // RenewResponse is POST /v1/leases/{id}/renew's answer. Turns are the
 // thread's turns above the renewal's turns_seen, oldest first, and
 // TurnsThrough the seq Mesh looked through: once the session has every
-// one of Turns, the lease has the thread through TurnsThrough.
+// one of Turns, the lease has the thread through TurnsThrough. Messages
+// and MessagesThrough are the same backstop for a queued message the
+// event stream missed, every lease's own rather than a thread's alone.
 type RenewResponse struct {
-	LeaseID      string    `json:"lease_id"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	RenewEveryS  int       `json:"renew_every_s"`
-	Turns        []Turn    `json:"turns,omitempty"`
-	TurnsThrough int64     `json:"turns_through,omitempty"`
+	LeaseID         string         `json:"lease_id"`
+	ExpiresAt       time.Time      `json:"expires_at"`
+	RenewEveryS     int            `json:"renew_every_s"`
+	Turns           []Turn         `json:"turns,omitempty"`
+	TurnsThrough    int64          `json:"turns_through,omitempty"`
+	Messages        []MessageEvent `json:"messages,omitempty"`
+	MessagesThrough int64          `json:"messages_through,omitempty"`
 }
 
 // SessionRequest is POST /v1/leases/{id}/session: the thumbprint of the

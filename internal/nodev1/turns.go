@@ -205,15 +205,21 @@ func orTurn(kind string) string {
 }
 
 // renewLease renews the lease, naming how far its session has the
-// job's turns, and gives the session the turns the answer carries. A
-// Mesh from before turns_seen refuses a body it does not know (400): the
-// lease then renews as before, and its turns come over the event stream
-// alone.
+// job's turns and its queued messages, and gives the session what the
+// answer carries of each. A Mesh from before messages_seen or
+// turns_seen refuses a body it does not know (400): the lease renews
+// again without messages_seen, then without turns_seen too, and what
+// Mesh does not ack this way comes over the event stream alone.
 func (r *Runtime) renewLease(ctx context.Context, leaseID string) (*meshapi.RenewResponse, error) {
 	seen := r.renewTurnsSeen(leaseID)
-	resp, err := r.API.Renew(ctx, leaseID, seen)
-	var e *meshapi.Error
-	if seen != nil && errors.As(err, &e) && e.Status == http.StatusBadRequest {
+	msgsSeen := r.renewMessagesSeen(leaseID)
+	resp, err := r.API.Renew(ctx, leaseID, seen, msgsSeen)
+	if msgsSeen != nil && refusedBody(err) {
+		r.logf("nodev1: lease %s: Mesh refused the renewal's messages_seen (%v); renewing without it", leaseID, err)
+		r.leaseMessages(leaseID).off()
+		resp, err = r.API.Renew(ctx, leaseID, seen, nil)
+	}
+	if seen != nil && refusedBody(err) {
 		r.logf("nodev1: lease %s: Mesh refused the renewal's turns_seen (%v); renewing without it", leaseID, err)
 		if l := r.leaseTurns(leaseID); l != nil {
 			l.off()
@@ -221,12 +227,19 @@ func (r *Runtime) renewLease(ctx context.Context, leaseID string) (*meshapi.Rene
 		if q := r.leaseAsks(leaseID); q != nil {
 			q.off()
 		}
-		resp, err = r.API.Renew(ctx, leaseID, nil)
+		resp, err = r.API.Renew(ctx, leaseID, nil, nil)
 	}
 	if err == nil {
 		r.renewedTurns(leaseID, resp)
+		r.renewedMessages(leaseID, resp)
 	}
 	return resp, err
+}
+
+// refusedBody is Mesh refusing a request body it does not know.
+func refusedBody(err error) bool {
+	var e *meshapi.Error
+	return errors.As(err, &e) && e.Status == http.StatusBadRequest
 }
 
 // leaseTurns is the turn ledger of the lease's session, nil for a lease
