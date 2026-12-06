@@ -30,8 +30,9 @@ import (
 //     node's model credential to a fixed set of paths (the one place
 //     the node reads HTTP a pod sent it, until a lease-scoped model
 //     token exists);
-//   - /mcp/<node tools> and /stop, the node tools and the Stop hook's
-//     gate, which sign evidence with the lease's identity and so stay
+//   - /mcp/<node tools>, /stop and /message, the node tools, the Stop
+//     hook's gate and the message hook's gate (nodev1/messagehook.go),
+//     which sign evidence or read the lease's own mailbox and so stay
 //     on the node; the sidecar forwards them unchanged;
 //   - RenewPath, a fresh session token and git token for the lease;
 //   - AccessPath, the sidecar's AccessRecords of the lease;
@@ -44,9 +45,10 @@ import (
 
 // Paths of the lease's socket and of the sidecar's control socket.
 const (
-	RenewPath  = "/relay/renew"
-	AccessPath = "/relay/access"
-	StopPath   = "/stop"
+	RenewPath   = "/relay/renew"
+	AccessPath  = "/relay/access"
+	StopPath    = "/stop"
+	MessagePath = "/message"
 	// ObservePath takes a watched product tool's call and answer.
 	ObservePath = "/relay/observe"
 	// SecurityPath takes the sidecar's security reports.
@@ -93,6 +95,9 @@ type Node struct {
 	Proxy http.Handler
 	// Stop is the Stop hook's gate. nil serves none.
 	Stop http.Handler
+	// Message is the message hook's gate (nodev1/messagehook.go's
+	// PreToolUse/PostToolUse ask). nil serves none.
+	Message http.Handler
 	// Renew mints the lease's tokens again. nil refuses renewal.
 	Renew func(ctx context.Context, req RenewRequest) (Renewal, error)
 	// Access keeps one of the lease's AccessRecords. nil drops them.
@@ -145,6 +150,12 @@ func (n *Node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		n.Stop.ServeHTTP(w, r)
+	case r.URL.Path == MessagePath:
+		if n.Message == nil {
+			http.NotFound(w, r)
+			return
+		}
+		n.Message.ServeHTTP(w, r)
 	case strings.HasPrefix(r.URL.Path, sessionproxy.Prefix), strings.HasPrefix(r.URL.Path, sessionproxy.ModelPrefix):
 		if n.Proxy == nil {
 			http.NotFound(w, r)

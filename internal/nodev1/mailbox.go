@@ -70,6 +70,10 @@ type Mailbox struct {
 	// messages is the record of the queued messages the lease's session
 	// was given (messages.go): every lease's own, unlike turns.
 	messages *messageLedger
+	// msgGate is the lease's message gate (messagehook.go), the fast
+	// lane for the same queued messages over a PreToolUse/PostToolUse
+	// hook; nil for a lease whose gate could not open.
+	msgGate *messageGate
 	// closed closes once the session loop closed the session's input.
 	closeOnce sync.Once
 	closed    chan struct{}

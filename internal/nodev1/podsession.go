@@ -617,6 +617,70 @@ process.stdin.on("end", () => {
 `)
 }
 
+// messageHookName is the pod's PreToolUse/PostToolUse hook shim,
+// written in the session's HOME, beside the Stop hook's (stopHookName).
+const messageHookName = "mesh-message-hook.js"
+
+// messageSettings are the pod session's --settings hooks: with a
+// message gate, a PreToolUse/PostToolUse hook the pod can run — the
+// node image's node on messageHookScript, written in the HOME, asking
+// the gate on its socket, which the pod has at its own path in the
+// mounted socket directory (podServers shares it). nil without a gate.
+func (p *leasePod) messageSettings(g *messageGate) (map[string]any, error) {
+	if g == nil {
+		return nil, nil
+	}
+	shim, err := p.sess.WriteFile(messageHookName, messageHookScript())
+	if err != nil {
+		return nil, fmt.Errorf("the pod's message hook: %w", err)
+	}
+	return messageHookSettings("node " + shellQuote(shim) + " " + shellQuote(g.path)), nil
+}
+
+// messageHookScript is RunMessageHook for a pod (node, in the node
+// image): claude's PreToolUse/PostToolUse input on stdin is discarded,
+// the gate on argv[2] is asked, and its answer
+// ({"decision":"block","reason":…}), when it offers one, is written to
+// stdout for claude to read. Anything that goes wrong writes nothing:
+// the tool call runs, or its result stands, unchanged.
+func messageHookScript() []byte {
+	return []byte(`// mesh: the lease's message hook; written per lease.
+"use strict";
+const http = require("http");
+const target = process.argv[2];
+// the gate's socket, or the relay sidecar's loopback root
+// (http://127.0.0.1:<port>), which forwards /message to the node
+const conn = target.startsWith("http://")
+  ? (() => { const u = new URL(target); return { host: u.hostname, port: Number(u.port) }; })()
+  : { socketPath: target };
+const done = () => process.exit(0);
+setTimeout(done, ` + strconv.Itoa((messageHookTimeoutS-2)*1000) + `).unref();
+const chunks = [];
+process.stdin.on("data", (c) => chunks.push(c));
+process.stdin.on("error", done);
+process.stdin.on("end", () => {
+  const body = Buffer.concat(chunks).subarray(0, 65536);
+  const req = http.request({ ...conn, path: "/message", method: "POST",
+    headers: { "Content-Type": "application/json", "Content-Length": body.length } }, (res) => {
+    const out = [];
+    res.on("data", (c) => out.push(c));
+    res.on("error", done);
+    res.on("end", () => {
+      try {
+        const a = JSON.parse(Buffer.concat(out).toString());
+        if (res.statusCode === 200 && a.decision === "block" && a.reason) {
+          process.stdout.write(JSON.stringify({ decision: "block", reason: a.reason }) + "\n");
+        }
+      } catch (e) {}
+      done();
+    });
+  });
+  req.on("error", (e) => { process.stderr.write("mesh message hook: " + e.message + "\n"); done(); });
+  req.end(body);
+});
+`)
+}
+
 // bridgeBase is the bridge's address inside the pod: the lease's socket
 // at the pod's loopback, where the session reaches the model relay's
 // /model/ route (and git's /git/).
@@ -848,4 +912,18 @@ func (p *leasePod) stopSettingsSidecar(g *stopGate) (map[string]any, error) {
 		return nil, fmt.Errorf("the pod's stop hook: %w", err)
 	}
 	return stopHookSettings("node " + shellQuote(shim) + " " + shellQuote(p.bridgeBase())), nil
+}
+
+// messageSettingsSidecar are the message hook's settings when the
+// relay is a sidecar: the hook posts to the sidecar's loopback, which
+// forwards it to the node's gate.
+func (p *leasePod) messageSettingsSidecar(g *messageGate) (map[string]any, error) {
+	if g == nil {
+		return nil, nil
+	}
+	shim, err := p.sess.WriteFile(messageHookName, messageHookScript())
+	if err != nil {
+		return nil, fmt.Errorf("the pod's message hook: %w", err)
+	}
+	return messageHookSettings("node " + shellQuote(shim) + " " + shellQuote(p.bridgeBase())), nil
 }
