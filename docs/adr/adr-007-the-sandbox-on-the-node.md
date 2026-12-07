@@ -1012,11 +1012,18 @@ store, where the pod's mapped subuids own files the node user cannot
 remove itself, this runtime already runs as root, so nothing a pod's
 uid wrote is ever out of its own reach.
 
-**Wired to nothing yet.** As the `Devices` amendment above left
-`AgentSpec.Devices` unwired from a caller, this amendment is
-`internal/sandbox` alone: `DarwinRuntime` exists and is tested, but no
-node start-up path picks it over `Podman` yet; routing a Mac mini's
-`mesh node run` onto it is a later item of the same goal.
+**Wired.** `mesh node run --mac-lane` opens each trusted lease's pod on
+this runtime: `internal/commands/noderun.go`'s `nodeRunMacLanePods`
+makes it with `sandbox.NewDarwinRuntime` (a test substitutes
+`nodeRunMacLaneRuntime`, a `sandbox.Fake`, to exercise the flag with no
+macOS and no root) and opens it through `node.OpenSandbox` the same way
+`--sandbox` opens a rootless-podman pod, setting `Runtime.Pods` and
+`Runtime.HostSuites = false` so the lease's session and its
+`run_suite` steps both run as the lease's own macOS user rather than
+the node's operator account. `--mac-lane` and `--sandbox` both wire
+`Runtime.Pods`, to different runtimes, so passing both is refused
+before any lease directory or pod is made (ADR-044's amendment covers
+the kind-trust gate that still runs ahead of this).
 
 ### Tests
 
