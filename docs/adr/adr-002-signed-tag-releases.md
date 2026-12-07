@@ -836,10 +836,11 @@ the release, so a refusal names the way it was meant to verify. The
 2026-10-10 constants (`RunsheetIssuer`, `RunsheetIdentityPrefix`) are
 gone.
 
-**The channel.** A node reads a release from runsheet's release store
+**The channel.** A node reads a release from runsheet's own release store
 (`https://api.runsheet.dev/releases/mesh/<version>/<asset>`, runsheet ADR
 082) first, and from the GitHub mirror only for a tag the store does not
 hold. Latest still reads the mirror until runsheet's channel answers it.
+Superseded by the amendment below, which drops the mirror fallback.
 
 **The release.** mesh-cli's `.runsheet/deploy.yml` runs on a node-changing
 merge to main as a runsheet deploy job of runsheet/mesh-cli. runsheet
@@ -859,8 +860,45 @@ the first runsheet release has updated a node.
 
 Tests: `internal/selfupdate/verify_test.go` (`TestVerifyPlatformRelease`,
 `TestVerifyPlatformReleaseRefuses`, `TestVerifyPlatformReleaseNeedsItsExtensions`,
-`TestPlatformRootIsEmbedded`), `internal/selfupdate/fetch_test.go`
-(`TestChannelPrefersRunsheetsStore`).
+`TestPlatformRootIsEmbedded`).
+
+## Amendment: the node fetches releases from runsheet's release channel, not GitHub (goal `mesh-cli-releases-ship-through-runsheet`, 2026-11-15)
+
+`selfupdate.GitHub` (the mirror's `Source`) stays, but production no longer
+constructs it, nor the `Channel` fallback above that tried it first and
+fell back to the mirror: `mesh node run --self-update`, `mesh node update`
+and `mesh node upgrade` now build `selfupdate.Runsheet{}` instead, which
+reads runsheet's channel alone.
+
+- `internal/selfupdate/runsheet.go` adds `Runsheet`, a `Source` and a
+  `Latest`: `Asset` downloads
+  `RunsheetReleaseBaseURL = "https://runsheet.dev/releases/runsheet/mesh-cli/"`
+  `<version>/<name>`, the same shape `GitHub.Asset` reads its own base
+  with; a missing asset is `ErrMissingAsset`, its reason naming "runsheet's
+  release channel" rather than runsheet/mesh. `Latest` reads
+  `RunsheetLatestURL` (`.../releases/runsheet/mesh-cli/latest`), a list of
+  releases newest first, and returns the first that is neither a draft nor
+  a prerelease — the same filter `GitHub.Latest` applies to GitHub's own
+  single "latest" object, applied here across the channel's list.
+- `internal/selfupdate/fetch.go` factors `GitHub.Asset`'s download,
+  404-and-size-limit handling into a shared `httpAsset` helper that
+  `Runsheet.Asset` calls too, rather than duplicating it; `GitHub`'s own
+  behavior, including its 404 reason naming `runsheet/mesh`, is unchanged.
+- `internal/commands/nodeupdate.go`, `nodeupgrade.go` and `noderun.go`
+  construct `selfupdate.Runsheet{}` where they used to construct
+  `selfupdate.DefaultChannel()`, for both the `Source`/`Releases` the fetch
+  runs against and the `Latest` func the "no version given" path calls.
+  `internal/node/selfupdate.go`'s and `internal/resources/release.go`'s
+  doc comments now describe `Source`/`Releases` generically rather than
+  naming the mirror or the channel fallback. `GitHub` stays reachable —
+  `--from-dir` still passes a `Dir`, and `GitHub` itself is still
+  exercised by its own tests and by anything that explicitly wants the
+  mirror — this amendment only changes which `Source` production code
+  builds.
+
+Tests: `internal/selfupdate/runsheet_test.go`
+(`TestRunsheetSourceFetchesAndVerifies`, `TestRunsheetSourceLatest`,
+`TestRunsheetSourceLatestNonePublished`).
 
 ## Amendment: the deploy.yml cut-over (goal releases-ship-through-runsheet, 2026-11-15)
 
