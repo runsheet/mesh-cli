@@ -113,6 +113,18 @@ type Ask struct {
 	// one that already holds some.
 	Person bool
 	Repo   string
+	// Build is an automated build's ask (goal
+	// a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-3,
+	// buildgate.go): refused — however little room it asks for — while a
+	// Gate ask waits in Take for room, so a stream of small builds can
+	// never starve a gate validation that only needs its room to free
+	// once. A build already held when a gate starts waiting is not
+	// touched; only a new Build ask is held back.
+	Build bool
+	// Gate is a gate validation's ask (same goal): while it waits in
+	// Take for room, no new Build ask is granted until it is (or it
+	// gives up waiting).
+	Gate bool
 }
 
 // reserveName is the reserve ask draws from first, "" for none.
@@ -175,6 +187,8 @@ type Scheduler struct {
 	changed  chan struct{}
 	// exclusiveWaiting counts exclusive cache asks waiting in Take.
 	exclusiveWaiting int
+	// gateWaiting counts Gate asks waiting in Take (buildgate.go).
+	gateWaiting int
 	// allWaiting is the all-or-nothing takes waiting in TakeAll, oldest
 	// first, and allN the last ticket given (takeall.go).
 	allWaiting []allWaiter
@@ -375,6 +389,9 @@ func (s *Scheduler) fitInLocked(ask Ask, u used) (draw, error) {
 // fitRestLocked is fitLocked's checks against general room t, for what
 // of ask its reserve does not take.
 func (s *Scheduler) fitRestLocked(ask Ask, u used, t Capacity) error {
+	if err := s.behindGateLocked(ask); err != nil {
+		return err
+	}
 	if t.CPUs > 0 && ask.CPUs > 0 && u.cpus+ask.CPUs > t.CPUs+eps && !(ask.CPUs > t.CPUs && u.cpus < eps) {
 		return fmt.Errorf("%w: %s cpus asked, %s of %s free", ErrNoRoom, num(ask.CPUs), num(math.Max(t.CPUs-u.cpus, 0)), num(t.CPUs))
 	}
@@ -439,6 +456,15 @@ func (s *Scheduler) Take(ctx context.Context, ask Ask) (*Lease, error) {
 		defer func() {
 			s.mu.Lock()
 			s.exclusiveWaiting--
+			s.broadcastLocked()
+			s.mu.Unlock()
+		}()
+	}
+	if ask.Gate {
+		s.gateWaiting++
+		defer func() {
+			s.mu.Lock()
+			s.gateWaiting--
 			s.broadcastLocked()
 			s.mu.Unlock()
 		}()

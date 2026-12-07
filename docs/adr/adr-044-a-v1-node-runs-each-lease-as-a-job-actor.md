@@ -1511,3 +1511,38 @@ user, with nowhere else to run it, must never be claimed at all.
   created on disk; the same node then takes a `mobile_build` lease and
   runs it to `finish`, confirming the gate is a kind allow-list, not a
   blanket refusal of the lane.
+
+## Amendment, 2026-12-06: a waiting gate validation goes ahead of new builds
+
+Goal `a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node`,
+item 3. A gate validation is a check that must run before any further
+build changes the subject it gates again; a node that keeps granting
+small builds whatever is free, while the gate validation's own ask
+waits for room that is slower to free, can starve it indefinitely —
+the room it needs comes free a little at a time, and a build takes each
+piece before the gate ever holds enough of it at once.
+
+`internal/scheduler` (`buildgate.go`) marks the two sides of this on
+the `Ask` itself: `Ask.Build` is an automated build's ask, `Ask.Gate` a
+gate validation's. While a `Gate` ask waits in `Take` for room —
+`Scheduler.gateWaiting` counts them live — no new `Build` ask is
+granted, however little room it asks for: `TryTake` (and a waiting
+`Take`) refuses it with `ErrNoRoom` naming "behind gate validation",
+the same way an exclusive cache ask already holds back a new shared one
+(`exclusiveWaiting`, this ADR's scheduler). A build already held when
+the gate starts waiting is not touched, and a build is refused only as
+long as some `Gate` ask is still waiting; the moment the waiting gate's
+own ask is granted (or it gives up waiting, dropping `gateWaiting` back
+to zero), new builds are admitted as before. No other ask reads
+`Build` or `Gate`, so a node that never asks for a gate kind this way
+runs exactly as it did before this amendment.
+
+`TestANewBuildIsRefusedBehindAWaitingGateValidation`
+(`internal/scheduler/buildgate_test.go`) fills a 16-cpu node with four
+4-cpu `Build` leases, starts a `Gate` ask for the whole 16 cpus waiting
+in `Take`, then releases two builds: with only 8 of the 16 cpus the
+gate needs free, a new 1-cpu `Build` ask is still refused naming
+"behind gate validation" — room enough for the build by itself is not
+enough once a gate is waiting. Releasing the remaining two builds frees
+the gate's own 16 cpus; its `Take` is granted, and a `Build` ask tried
+only after is admitted again.
