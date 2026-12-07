@@ -14,15 +14,18 @@ import (
 // The macOS native lane (ADR-021 "The macOS native lane"; goal
 // a-mac-node-builds-ios-and-android-apps, item 2): a Mac mini has no
 // rootless Podman (adr-007's darwin amendment, item 1 of this goal), so
-// `mesh node run --mac-lane` runs every lease as adr-007's `sandbox:
-// off` already runs any unsandboxed session — the node's own user, no
-// pod — rather than open that to every kind the node is otherwise
-// configured to claim. node.yaml's `v1.mac_lane.trusted_kinds` narrows
-// which kinds this node ever claims onto it: a lease of a kind the list
-// does not name is refused cannot_run before its lease directory or pod
-// is made (the node has no sandboxed fallback to run it in instead),
-// naming that the kind is not a trusted build kind for the macOS lane.
-// MacLane off, the gate never runs and every kind is unaffected by it.
+// `mesh node run --mac-lane` opens each lease's pod on the darwin
+// Runtime instead (internal/sandbox/darwin.go, wired in
+// internal/commands/noderun.go's nodeRunMacLanePods): a lease's own
+// short-lived macOS user, made and deleted with dscl and confined by a
+// sandbox-exec profile, in place of Podman's rootless pod — narrower
+// isolation, on purpose, per adr-007's darwin amendment. node.yaml's
+// `v1.mac_lane.trusted_kinds` narrows which kinds this node ever claims
+// onto it: a lease of a kind the list does not name is refused
+// cannot_run before its lease directory or pod is made (the node has no
+// other sandboxed fallback to run it in instead), naming that the kind
+// is not a trusted build kind for the macOS lane. MacLane off, the gate
+// never runs and every kind is unaffected by it.
 
 // DefaultMacLaneTrustedKinds is MacLaneTrustedKinds with no
 // v1.mac_lane.trusted_kinds configured: the mobile build kind ADR-021

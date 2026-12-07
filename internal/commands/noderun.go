@@ -83,6 +83,14 @@ var (
 	// rootless podman, substituted for a test double (sandbox.Fake) so a
 	// test can exercise --sandbox with no podman installed.
 	nodeRunSandboxRuntime sandbox.Runtime = &sandbox.Podman{}
+	// nodeRunMacLaneRuntime is the runtime --mac-lane opens its pods on:
+	// nil by default, so nodeRunMacLanePods makes the real one
+	// (sandbox.NewDarwinRuntime, ADR-007's darwin amendment) lazily --
+	// it refuses off darwin, and needs root, so this var cannot simply
+	// hold one from the start the way nodeRunSandboxRuntime holds its
+	// Podman. A test substitutes a double (sandbox.Fake) to exercise
+	// --mac-lane with no macOS and no root.
+	nodeRunMacLaneRuntime sandbox.Runtime
 	// nodeRunBeforeRun, when set, is called with the fully-built Runtime
 	// right before RunE calls its Run: a test seam letting a test inspect
 	// what RunE built (which it otherwise never exposes) without ever
@@ -256,6 +264,9 @@ runs, and finish or hand back.`,
 			rt.MacLaneTrustedKinds = trusted
 			logger.Printf("nodev1: mac_lane: trusted kinds %s; a lease of any other kind is refused cannot_run before its lease directory or pod is made", strings.Join(trusted, ", "))
 		}
+		if nodeRunMacLane && nodeRunSandbox {
+			return errors.New("mesh node run: --mac-lane and --sandbox both wire Runtime.Pods to a different runtime (the darwin Runtime, rootless podman): pass one, not both")
+		}
 		rt.Host, rt.Machine = nodeRunHost(logger)
 		rt.Actors = nodeRunActors
 		mode, err := supervisor.ParseMode(nodeRunSupervisor)
@@ -377,6 +388,14 @@ runs, and finish or hand back.`,
 				relaySidecar = true
 			}
 			rt.RelaySidecar = relaySidecar
+		} else if nodeRunMacLane {
+			sb, err := nodeRunMacLanePods(ctx, logger)
+			if err != nil {
+				return err
+			}
+			// the session runs as the lease's own macOS user, and so do
+			// run_suite's steps: never on the node's own operator account
+			rt.Pods, rt.HostSuites = sb, false
 		} else if nodeRunRelaySidecar {
 			return errors.New("mesh node run: --relay-sidecar runs each lease's relay in its pod: it needs --sandbox")
 		}
@@ -614,6 +633,40 @@ func nodeRunPods(ctx context.Context, logger *log.Logger) (*sandbox.Sandbox, err
 	return sb, nil
 }
 
+// nodeRunMacLanePods is the sandbox each lease's session and services
+// run in with --mac-lane: the darwin Runtime (ADR-007's darwin
+// amendment, internal/sandbox/darwin.go) -- a lease's own short-lived
+// macOS user, made and deleted with dscl and confined by a
+// sandbox-exec profile, rather than Podman's rootless pod, since a Mac
+// mini has none. nodeRunMacLaneRuntime, when a test has set it,
+// substitutes for the real runtime; otherwise sandbox.NewDarwinRuntime
+// makes it (refusing off darwin, and without root -- the darwin
+// runtime manages macOS accounts and must run as root itself, the
+// opposite of nodeRunPods' rootless-podman refusal). node.yaml's
+// `sandbox:` settings carry across the same as --sandbox's, with the
+// mode forced on since the flag asked for it.
+func nodeRunMacLanePods(ctx context.Context, logger *log.Logger) (*sandbox.Sandbox, error) {
+	rt := nodeRunMacLaneRuntime
+	if rt == nil {
+		var err error
+		rt, err = sandbox.NewDarwinRuntime()
+		if err != nil {
+			return nil, fmt.Errorf("mesh node run: --mac-lane: %w", err)
+		}
+	}
+	var c node.SandboxConfig
+	if cfg, err := node.LoadSettings(); err == nil {
+		c = cfg.Sandbox
+	}
+	c.Mode = node.SandboxOn
+	sb, _, err := node.OpenSandbox(ctx, c, rt, version.Resolved(), logger.Printf)
+	if err != nil {
+		return nil, fmt.Errorf("mesh node run: --mac-lane: %w", err)
+	}
+	sb.Config.TZ = os.Getenv("TZ")
+	return sb, nil
+}
+
 // connectionsOf reads --connect's tenant/product pairs.
 func connectionsOf(pairs []string) ([]meshapi.ConnectRequest, error) {
 	var out []meshapi.ConnectRequest
@@ -670,6 +723,6 @@ func init() {
 	f.BoolVar(&nodeRunValidateWithSession, "validate-with-session", false, "run each validate lease in a model session, as before 2026-11-25; by default the node builds the candidate, pushes it, runs every suite and writes the finish itself, with no model (ADR-044 amendment 2026-11-25)")
 	f.BoolVar(&nodeRunValidateNoDiagnosis, "validate-no-diagnosis", false, "start no session to diagnose a red validation the node ran itself; by default one session, on the kind's cheapest model, reads the red's evidence and adds a diagnosis, never changing the result")
 	f.BoolVar(&nodeRunSandbox, "sandbox", false, "with --actors, run each lease's session and its services (the checkout's .mesh/services.yml and the brief's pods) in a rootless podman pod of the lease's own, on node.yaml's sandbox settings and the brief's CPUs and memory; the relay is reached only through the lease's socket")
-	f.BoolVar(&nodeRunMacLane, "mac-lane", false, "the macOS native lane (ADR-021): a Mac mini has no rootless podman, so this node refuses, cannot_run, before any lease directory or pod is made, any lease of a kind outside node.yaml's v1.mac_lane.trusted_kinds (default mobile_build alone)")
+	f.BoolVar(&nodeRunMacLane, "mac-lane", false, "the macOS native lane (ADR-021): a Mac mini has no rootless podman, so each lease runs instead as its own macOS user on the darwin Runtime (adr-007's darwin amendment), and this node refuses, cannot_run, before any lease directory or pod is made, any lease of a kind outside node.yaml's v1.mac_lane.trusted_kinds (default mobile_build alone); mutually exclusive with --sandbox, which wires the same Runtime.Pods to rootless podman instead")
 	nodeCmd.AddCommand(nodeRunCmd)
 }

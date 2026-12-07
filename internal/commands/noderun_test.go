@@ -117,6 +117,57 @@ func TestNodeRunRelaySidecarWithoutSandboxStillErrors(t *testing.T) {
 	}
 }
 
+// --mac-lane opens the lease's pod on the darwin Runtime (ADR-007's
+// darwin amendment), not the plain unsandboxed host path: Pods is set
+// and HostSuites is false, same shape as --sandbox wires onto podman,
+// just a different runtime underneath.
+func TestNodeRunMacLaneOpensSandboxOnDarwinRuntime(t *testing.T) {
+	savedMacLane := nodeRunMacLane
+	nodeRunMacLane = true
+	t.Cleanup(func() { nodeRunMacLane = savedMacLane })
+	savedRT := nodeRunMacLaneRuntime
+	nodeRunMacLaneRuntime = &sandbox.Fake{}
+	t.Cleanup(func() { nodeRunMacLaneRuntime = savedRT })
+
+	rt, err := runNodeRunUpToBuild(t)
+	if err != nil {
+		t.Fatalf("mesh node run --mac-lane: %v", err)
+	}
+	if rt == nil {
+		t.Fatal("the hook was never called; RunE never reached the --mac-lane block")
+	}
+	if rt.Pods == nil {
+		t.Fatal("Pods = nil, want it set: a --mac-lane lease should run through the sandboxed pod path, not the plain host path")
+	}
+	if rt.HostSuites {
+		t.Fatal("HostSuites = true, want false: a --mac-lane lease's run_suite steps run in its pod, never on the host")
+	}
+}
+
+// --mac-lane and --sandbox both wire Runtime.Pods, to different
+// runtimes (the darwin Runtime, rootless podman): passing both is
+// refused before any lease directory or pod is made, never silently
+// picking one.
+func TestNodeRunMacLaneRefusesWithSandbox(t *testing.T) {
+	savedMacLane := nodeRunMacLane
+	nodeRunMacLane = true
+	t.Cleanup(func() { nodeRunMacLane = savedMacLane })
+	savedSandbox := nodeRunSandbox
+	nodeRunSandbox = true
+	t.Cleanup(func() { nodeRunSandbox = savedSandbox })
+
+	rt, err := runNodeRunUpToBuild(t)
+	if err == nil {
+		t.Fatal("--mac-lane --sandbox: want an error, got nil")
+	}
+	if !strings.Contains(err.Error(), "--mac-lane and --sandbox") {
+		t.Fatalf("error = %v, want it to name both --mac-lane and --sandbox", err)
+	}
+	if rt != nil {
+		t.Fatal("the hook was called; RunE should have returned before building the Runtime's pod")
+	}
+}
+
 // mesh node run wires the live build-cache watcher by default -- no
 // flag needed -- at the same node.yaml path it already resolves for
 // capacity, retiring the exclusive --cache-trim (goal

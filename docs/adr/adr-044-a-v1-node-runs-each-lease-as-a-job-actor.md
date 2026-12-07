@@ -1469,10 +1469,17 @@ of lease loop:
 Goal `a-mac-node-builds-ios-and-android-apps`, item 2 (mesh-specs
 ADR-021 "The macOS native lane"). A Mac mini runs `mesh node run
 --mac-lane`: it has no rootless Podman (this ADR's amendment of
-2026-10-30 assumes one for `--sandbox`; adr-007's darwin amendment
-gives the lane its own short-lived macOS user instead, with no pod and
-no sandboxed fallback), so a lease it cannot run on the node's own
-user, with nowhere else to run it, must never be claimed at all.
+2026-10-30 assumes one for `--sandbox`), so adr-007's darwin amendment
+gives the lane its own pod instead — each lease its own short-lived
+macOS user, made and deleted with `dscl` and confined by a
+`sandbox-exec` profile, opened by `internal/commands/noderun.go`'s
+`nodeRunMacLanePods` the same way `--sandbox` opens a rootless-podman
+pod (`Runtime.Pods` and `Runtime.HostSuites = false`, item 3 of this
+goal). What the lane still has none of is a *sandboxed fallback for a
+kind it does not trust*: a kind outside `Runtime.MacLaneTrustedKinds`
+has nowhere else on this node to run — not the darwin Runtime's pod,
+which the gate below never opens for it, and not the node's own
+operator account either — so it must never be claimed at all.
 
 - **The gate.** `--mac-lane` sets `Runtime.MacLane`
   (`internal/nodev1/maclane.go`). With it set, every take this node
@@ -1497,9 +1504,10 @@ user, with nowhere else to run it, must never be claimed at all.
   empty `v1.mac_lane` block, takes `DefaultMacLaneTrustedKinds`
   (`["mobile_build"]` — an iOS or Android build needing Xcode or the
   host's own toolchain directly, ADR-021's own example), the only kind
-  this ADR assumes a Mac mini need ever run unsandboxed; a configured,
-  non-empty list replaces the default outright rather than extending
-  it. `mesh node run --mac-lane` reads it once at startup
+  this ADR assumes a Mac mini need ever run on the darwin Runtime's
+  pod; a configured, non-empty list replaces the default outright
+  rather than extending it. `mesh node run --mac-lane` reads it once at
+  startup
   (`internal/commands/noderun.go`) from the same `node.yaml` path
   every other v1 setting reads (`node.ConfigPath()`), logging the
   trusted kinds it will run.
