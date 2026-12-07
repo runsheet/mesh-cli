@@ -1,9 +1,12 @@
 package nodev1
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -14,6 +17,7 @@ import (
 	"time"
 
 	"projectmesh.io/mesh-cli/internal/egress"
+	"projectmesh.io/mesh-cli/internal/nodev1/pricing"
 	"projectmesh.io/mesh-cli/internal/sandbox"
 	"projectmesh.io/mesh-cli/internal/sessionproxy"
 )
@@ -148,6 +152,22 @@ type sessionAccount struct {
 	cred      *modelCredential // the job's account; nil otherwise
 	own       string           // the node's own key
 	refusal   *accountRefusedError
+	// meter is the lease's own model spend (meterFor): created the
+	// first time model() asks for it, on an empty price table, so a
+	// test naming its own sessionAccount{} can set it first instead.
+	meter *Meter
+}
+
+// meterFor is a's own Meter: a.meter when it is already set (a test's
+// own, or a prior call), else a fresh one on an empty price table —
+// an unpriced model still has its tokens kept, at zero cents.
+func (a *sessionAccount) meterFor() *Meter {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.meter == nil {
+		a.meter = NewMeter(pricing.NewTable())
+	}
+	return a.meter
 }
 
 // ownLogin is the node's own login, as its environment holds it: the
@@ -442,8 +462,9 @@ func (a *sessionAccount) model(ups map[string]string, logf func(string, ...any),
 		Upstreams:  ups,
 		Credential: a.credential,
 		// an account base_url's host is dialled only on addresses
-		// checked at the dial (pinnedDial)
-		Transport: a.transport(),
+		// checked at the dial (pinnedDial); meteringTransport reads the
+		// call's usage from the answer it carries, as it streams past
+		Transport: &meteringTransport{next: a.transport(), provider: a.auth.provider, meter: a.meterFor()},
 		// the lease's injected values are canaries in every model
 		// request (canary.go)
 		Inspect: a.inspect,
@@ -498,4 +519,461 @@ func modelUpstreams() map[string]string {
 		}
 	}
 	return out
+}
+
+// RunIDHeader is the run tree's own node of a model call (mesh-specs
+// ADR 022 §4, "the relay tags each model call with the run_id header
+// the harness sets for it"): the request's own header, read and
+// forwarded upstream untouched, same as X-Mesh-Node-Id and the relay's
+// other X-Mesh- headers.
+const RunIDHeader = "X-Mesh-Run-Id"
+
+// meterBodyMax bounds how much of a model answer meteringTransport
+// holds to read its usage, matching sessionproxy's own request-body
+// limit (modelBodyMax): a model's usage sits in small control events
+// (streamed or not), never the bulk of a long answer, but the cap
+// still stops an unbounded body from being held in memory twice over.
+const meterBodyMax = 40 << 20
+
+// MeterRecord is one model call's usage and price, as recorded on its
+// run_id: the tokens the call spent, what they cost under the price
+// table entry read when the call was priced, and that entry's own
+// revision — so a later price change never reaches a call already
+// recorded (pricing.Entry's own guarantee, kept here by value).
+type MeterRecord struct {
+	RunID    string
+	Provider string
+	Model    string
+	Usage    pricing.Usage
+	Cents    float64
+	Revision int64
+}
+
+// Meter is a lease's own model spend: every call its relay metered,
+// by the run_id the request carried, priced from one versioned price
+// table (mesh-specs ADR 022 §5).
+type Meter struct {
+	table *pricing.Table
+	mu    sync.Mutex
+	byRun map[string][]MeterRecord
+}
+
+// NewMeter is an empty Meter, pricing from tb.
+func NewMeter(tb *pricing.Table) *Meter {
+	return &Meter{table: tb, byRun: map[string][]MeterRecord{}}
+}
+
+// Table is the Meter's own price table, for a test (or the operator)
+// to raise a model's price in.
+func (m *Meter) Table() *pricing.Table {
+	return m.table
+}
+
+// record prices u under model's current price table entry — zero price,
+// revision 0, for a model the table carries no price for, u's tokens
+// still kept — and keeps it on runID.
+func (m *Meter) record(runID, provider, model string, u pricing.Usage) MeterRecord {
+	entry, _ := m.table.Entry(model)
+	rec := MeterRecord{RunID: runID, Provider: provider, Model: model, Usage: u, Cents: entry.Price.Cents(u), Revision: entry.Revision}
+	m.mu.Lock()
+	m.byRun[runID] = append(m.byRun[runID], rec)
+	m.mu.Unlock()
+	return rec
+}
+
+// Records are every call metered on runID, oldest first.
+func (m *Meter) Records(runID string) []MeterRecord {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]MeterRecord(nil), m.byRun[runID]...)
+}
+
+// meteringTransport reads a model call's usage from the answer it
+// carries, as it streams past to the session, and meters it on the
+// request's own run_id header: next sends the request exactly as it
+// would unwrapped, so a test or the operator that reaches into model()'s
+// own Transport still finds it, one layer under meteringTransport's own
+// (modelrelay_test.go).
+type meteringTransport struct {
+	next     http.RoundTripper
+	provider string
+	meter    *Meter
+}
+
+// RoundTrip sends req unchanged and, when it carries a run_id, tees the
+// answer's body to meter its usage once it ends: a request with no
+// run_id (nothing of this item's reach yet sets one) is relayed exactly
+// as before, metering nothing.
+func (t *meteringTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	runID := strings.TrimSpace(req.Header.Get(RunIDHeader))
+	var reqModel string
+	if runID != "" {
+		reqModel = requestModelOf(req)
+	}
+	next := t.next
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	resp, err := next.RoundTrip(req)
+	if err != nil || resp == nil || runID == "" {
+		return resp, err
+	}
+	resp.Body = &meteredBody{
+		ReadCloser:   resp.Body,
+		meter:        t.meter,
+		runID:        runID,
+		provider:     t.provider,
+		contentType:  resp.Header.Get("Content-Type"),
+		requestModel: reqModel,
+	}
+	return resp, nil
+}
+
+// meteredBody tees what streams through it, unbounded to meterBodyMax,
+// and meters the call once — on the first of its own Read to answer
+// io.EOF, or its own Close, whichever a caller reaches first (serveModel
+// reaches both: Close is always deferred, so a reader that stops short
+// of EOF still meters the call on resp.Body.Close()).
+type meteredBody struct {
+	io.ReadCloser
+	meter        *Meter
+	runID        string
+	provider     string
+	contentType  string
+	requestModel string
+
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	done bool
+}
+
+func (b *meteredBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.mu.Lock()
+		if room := meterBodyMax - b.buf.Len(); room > 0 {
+			if room > n {
+				room = n
+			}
+			b.buf.Write(p[:room])
+		}
+		b.mu.Unlock()
+	}
+	if err == io.EOF {
+		b.finish()
+	}
+	return n, err
+}
+
+func (b *meteredBody) Close() error {
+	b.finish()
+	return b.ReadCloser.Close()
+}
+
+func (b *meteredBody) finish() {
+	b.mu.Lock()
+	if b.done {
+		b.mu.Unlock()
+		return
+	}
+	b.done = true
+	body := append([]byte(nil), b.buf.Bytes()...)
+	b.mu.Unlock()
+	usage, model := providerUsage(b.provider, b.contentType, body)
+	if model == "" {
+		model = b.requestModel
+	}
+	if model == "" {
+		return
+	}
+	b.meter.record(b.runID, b.provider, model, usage)
+}
+
+// requestModelOf is the model a session's own request named: Google's
+// own (the only vendor whose answer may carry no model field at all),
+// read from its :generateContent/:streamGenerateContent path, else the
+// request body's own "model" field (Anthropic's and OpenAI's requests
+// both carry one, read again as req.GetBody — never consuming req's own
+// body, which the real RoundTrip still has to send).
+func requestModelOf(req *http.Request) string {
+	if req.URL != nil {
+		if _, rest, ok := strings.Cut(req.URL.Path, "/models/"); ok {
+			name, _, _ := strings.Cut(rest, ":")
+			name, _, _ = strings.Cut(name, "/")
+			if name != "" {
+				return name
+			}
+		}
+	}
+	if req.GetBody == nil {
+		return ""
+	}
+	rc, err := req.GetBody()
+	if err != nil {
+		return ""
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(io.LimitReader(rc, meterBodyMax))
+	if err != nil {
+		return ""
+	}
+	var v struct {
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(b, &v) != nil {
+		return ""
+	}
+	return v.Model
+}
+
+// providerUsage is body's usage and model, vendor by vendor: body
+// streamed (isEventStream) is read as sseEvents, each of body's own
+// shape otherwise. A provider none of anthropicCall/openaiCall/
+// googleCall know answers no usage and no model.
+func providerUsage(provider, contentType string, body []byte) (pricing.Usage, string) {
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
+		return pricing.Usage{}, ""
+	}
+	var events [][]byte
+	if isEventStream(contentType, body) {
+		events = sseEvents(body)
+	} else {
+		events = [][]byte{body}
+	}
+	if len(events) == 0 {
+		return pricing.Usage{}, ""
+	}
+	switch provider {
+	case "anthropic":
+		return anthropicCall(events)
+	case "openai":
+		return openaiCall(events)
+	case "google":
+		return googleCall(events)
+	default:
+		return pricing.Usage{}, ""
+	}
+}
+
+// isEventStream is whether body is an SSE stream: the answer's own
+// Content-Type, or (a test's fixture, naming none) body's own framing.
+func isEventStream(contentType string, body []byte) bool {
+	if strings.Contains(strings.ToLower(contentType), "text/event-stream") {
+		return true
+	}
+	return bytes.HasPrefix(body, []byte("event:")) || bytes.HasPrefix(body, []byte("data:"))
+}
+
+// sseEvents are body's own "data:" lines, blank-line-delimited events
+// split further into their own lines: the "[DONE]" sentinel (OpenAI's)
+// and a blank data line dropped, everything else kept as one JSON value
+// a vendor's own event type unmarshals.
+func sseEvents(body []byte) [][]byte {
+	var out [][]byte
+	for _, chunk := range bytes.Split(body, []byte("\n\n")) {
+		for _, line := range bytes.Split(chunk, []byte("\n")) {
+			line = bytes.TrimSpace(line)
+			data, ok := bytes.CutPrefix(line, []byte("data:"))
+			if !ok {
+				continue
+			}
+			data = bytes.TrimSpace(data)
+			if len(data) == 0 || bytes.Equal(data, []byte("[DONE]")) {
+				continue
+			}
+			out = append(out, data)
+		}
+	}
+	return out
+}
+
+// anthropicUsage is the Messages API's own usage shape, streamed
+// (nested under message_start's "message", or message_delta's own top-
+// level "usage") or not (the answer's own top-level "usage"): the same
+// struct either way, so anthropicCall reads both through one field.
+type anthropicUsage struct {
+	InputTokens              int64 `json:"input_tokens"`
+	OutputTokens             int64 `json:"output_tokens"`
+	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+}
+
+// anthropicEvent is one line of a Messages API answer, streamed or not:
+// message_start's own nested "message" (model and the call's input and
+// cache usage), message_delta's own top-level "usage" (the running
+// output_tokens), or (not streamed) the answer itself, "model" and
+// "usage" both top-level.
+type anthropicEvent struct {
+	Model   string          `json:"model"`
+	Usage   *anthropicUsage `json:"usage"`
+	Message *struct {
+		Model string         `json:"model"`
+		Usage anthropicUsage `json:"usage"`
+	} `json:"message"`
+}
+
+// anthropicCall is events' own usage and model: each field kept the
+// latest non-zero a line named, so message_start's own input and cache
+// tokens survive message_delta's later, output-only "usage", and a
+// non-streamed answer's one event sets every field at once.
+func anthropicCall(events [][]byte) (pricing.Usage, string) {
+	var u pricing.Usage
+	var model string
+	keep := func(mu anthropicUsage) {
+		if mu.InputTokens > 0 {
+			u.Input = mu.InputTokens
+		}
+		if mu.OutputTokens > 0 {
+			u.Output = mu.OutputTokens
+		}
+		if mu.CacheReadInputTokens > 0 {
+			u.CacheRead = mu.CacheReadInputTokens
+		}
+		if mu.CacheCreationInputTokens > 0 {
+			u.CacheWrite = mu.CacheCreationInputTokens
+		}
+	}
+	for _, raw := range events {
+		var e anthropicEvent
+		if json.Unmarshal(raw, &e) != nil {
+			continue
+		}
+		if e.Model != "" {
+			model = e.Model
+		}
+		if e.Message != nil {
+			if e.Message.Model != "" {
+				model = e.Message.Model
+			}
+			keep(e.Message.Usage)
+		}
+		if e.Usage != nil {
+			keep(*e.Usage)
+		}
+	}
+	return u, model
+}
+
+// openaiUsage is either API's own usage shape: the Chat Completions
+// API's prompt_tokens/completion_tokens, or the Responses API's
+// input_tokens/output_tokens, each with its own cached-token detail —
+// a subset of the total, unlike Anthropic's own disjoint cache fields,
+// so usage() subtracts it out of the total to find Input. Reasoning
+// tokens (Codex's own) are already inside completion_tokens/
+// output_tokens — a detail, never additive — so counting them as
+// output needs no arithmetic of its own: the top-level field is taken
+// as it is.
+type openaiUsage struct {
+	PromptTokens        int64 `json:"prompt_tokens"`
+	CompletionTokens    int64 `json:"completion_tokens"`
+	InputTokens         int64 `json:"input_tokens"`
+	OutputTokens        int64 `json:"output_tokens"`
+	PromptTokensDetails *struct {
+		CachedTokens int64 `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+	InputTokensDetails *struct {
+		CachedTokens int64 `json:"cached_tokens"`
+	} `json:"input_tokens_details"`
+}
+
+func (u openaiUsage) usage() pricing.Usage {
+	if u.PromptTokens > 0 || u.CompletionTokens > 0 {
+		var cached int64
+		if u.PromptTokensDetails != nil {
+			cached = u.PromptTokensDetails.CachedTokens
+		}
+		return pricing.Usage{Input: u.PromptTokens - cached, Output: u.CompletionTokens, CacheRead: cached}
+	}
+	var cached int64
+	if u.InputTokensDetails != nil {
+		cached = u.InputTokensDetails.CachedTokens
+	}
+	return pricing.Usage{Input: u.InputTokens - cached, Output: u.OutputTokens, CacheRead: cached}
+}
+
+// openaiEvent is one line of either API's answer, streamed or not: the
+// Chat Completions API's own top-level "model"/"usage" (every line
+// carries model, only the last — the one stream_options:
+// include_usage asks for — carries usage), or the Responses API's own,
+// top-level when not streamed, nested under a streamed answer's final
+// "response.completed" event's own "response".
+type openaiEvent struct {
+	Model    string       `json:"model"`
+	Usage    *openaiUsage `json:"usage"`
+	Response *struct {
+		Model string       `json:"model"`
+		Usage *openaiUsage `json:"usage"`
+	} `json:"response"`
+}
+
+func openaiCall(events [][]byte) (pricing.Usage, string) {
+	var u pricing.Usage
+	var model string
+	for _, raw := range events {
+		var e openaiEvent
+		if json.Unmarshal(raw, &e) != nil {
+			continue
+		}
+		if e.Model != "" {
+			model = e.Model
+		}
+		if e.Usage != nil {
+			u = e.Usage.usage()
+		}
+		if e.Response != nil {
+			if e.Response.Model != "" {
+				model = e.Response.Model
+			}
+			if e.Response.Usage != nil {
+				u = e.Response.Usage.usage()
+			}
+		}
+	}
+	return u, model
+}
+
+// googleUsage is Gemini's own usageMetadata: promptTokenCount a total
+// that cachedContentTokenCount is a subset of (subtracted out, as
+// OpenAI's own cached count is), and thoughtsTokenCount — a thinking
+// model's own reasoning tokens — counted as output, same as Codex's,
+// added rather than taken alone since Gemini reports it as its own
+// disjoint bucket beside candidatesTokenCount, not inside it.
+type googleUsage struct {
+	PromptTokenCount        int64 `json:"promptTokenCount"`
+	CandidatesTokenCount    int64 `json:"candidatesTokenCount"`
+	CachedContentTokenCount int64 `json:"cachedContentTokenCount"`
+	ThoughtsTokenCount      int64 `json:"thoughtsTokenCount"`
+}
+
+// googleEvent is one line of a generateContent/streamGenerateContent
+// answer: modelVersion (not every answer names it; requestModelOf's own
+// path fallback is what Google usually needs) and usageMetadata, each
+// line's own cumulative totals, latest line's usageMetadata kept.
+type googleEvent struct {
+	ModelVersion  string       `json:"modelVersion"`
+	UsageMetadata *googleUsage `json:"usageMetadata"`
+}
+
+func googleCall(events [][]byte) (pricing.Usage, string) {
+	var u pricing.Usage
+	var model string
+	for _, raw := range events {
+		var e googleEvent
+		if json.Unmarshal(raw, &e) != nil {
+			continue
+		}
+		if e.ModelVersion != "" {
+			model = e.ModelVersion
+		}
+		if e.UsageMetadata != nil {
+			m := e.UsageMetadata
+			u = pricing.Usage{
+				Input:     m.PromptTokenCount - m.CachedContentTokenCount,
+				Output:    m.CandidatesTokenCount + m.ThoughtsTokenCount,
+				CacheRead: m.CachedContentTokenCount,
+			}
+		}
+	}
+	return u, model
 }
