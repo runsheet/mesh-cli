@@ -114,19 +114,23 @@ func (l *messageLedger) through(msgs []meshapi.MessageEvent, through int64) {
 
 // deliverMessage gives the lease's session the queued message, once:
 // from the event stream or a renewal's answer, whichever comes first.
-// A text message is a new user turn; a stop is a bare interrupt,
-// neither waiting on the other.
+// A text message is a new user turn, its own Hops carried on the
+// Message so the gate logs its real per-hop timestamps (Post offers it
+// to the gate itself, as any MsgTurn's text); a stop is a bare
+// interrupt, neither waiting on the other.
 func (r *Runtime) deliverMessage(leaseID string, m meshapi.MessageEvent, via string) {
 	received := time.Now()
 	l := r.leaseMessages(leaseID)
 	if l == nil {
 		return
 	}
+	var hops string
 	posted, err := l.give(m.Seq, func() error {
 		if m.Kind == meshapi.MessageKindStop {
 			return r.deliver(leaseID, Message{Kind: MsgInterrupt})
 		}
-		return r.deliver(leaseID, Message{Kind: MsgTurn, Text: m.Text})
+		hops = messageHops(m, received, time.Now())
+		return r.deliver(leaseID, Message{Kind: MsgTurn, Text: m.Text, Hops: hops})
 	})
 	switch {
 	case errors.Is(err, errInputClosed):
@@ -135,12 +139,8 @@ func (r *Runtime) deliverMessage(leaseID string, m meshapi.MessageEvent, via str
 	case err != nil:
 		r.logf("nodev1: message %s for lease %s: %v", m.MessageID, leaseID, err)
 	case posted:
-		hops := messageHops(m, received, time.Now())
 		r.logf("nodev1: lease %s: message %s (seq %d, %s) went to the session's mailbox, from %s; %s",
 			leaseID, m.MessageID, m.Seq, orMessage(m.Kind), via, hops)
-		if m.Kind != meshapi.MessageKindStop {
-			r.leaseMessageGate(leaseID).offer(m.Text, hops)
-		}
 	}
 }
 
@@ -171,18 +171,6 @@ func (r *Runtime) leaseMessages(leaseID string) *messageLedger {
 	defer r.mu.Unlock()
 	if l := r.lease(leaseID); l != nil && l.mailbox != nil {
 		return l.mailbox.messages
-	}
-	return nil
-}
-
-// leaseMessageGate is the message gate of the lease's mailbox
-// (messagehook.go), nil for a lease the node does not hold or whose
-// gate could not open; offer on a nil gate is a no-op.
-func (r *Runtime) leaseMessageGate(leaseID string) *messageGate {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if l := r.lease(leaseID); l != nil && l.mailbox != nil {
-		return l.mailbox.msgGate
 	}
 	return nil
 }
