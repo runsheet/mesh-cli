@@ -358,6 +358,18 @@ type Runtime struct {
 	Host    Host
 	Machine MachineProbe
 
+	// Pressure, when set, is the priority-based admission gate
+	// (pressure.go): runLease refuses a take of the kind it names
+	// (Refuse) the moment it has one in hand, the same shape room has
+	// no room for a lease already uses. Its own watcher
+	// (watchPressure, freeze.go) also freezes and thaws a running
+	// lease under the same reading, when PressureSettings.Freezable
+	// allows it. Nil gates nothing.
+	Pressure *PressureGate
+	// PressurePoll is how often watchPressure reads Pressure to decide
+	// whether to freeze or thaw a lease; 5s when zero.
+	PressurePoll time.Duration
+
 	// HostProbe, when set, reads the host's load, memory and CPU
 	// pressure, package temperature, and disk at the lease path
 	// (WorkRoot) and the cache path (diskGatePath) once a minute (Mesh
@@ -601,6 +613,22 @@ type running struct {
 	// (watchServices) to stop every lane still open when a required
 	// service dies: nil for a lease whose kind names no run_suite.
 	runSuite *nodetools.RunSuite
+	// cgroupDir is the lease's agent container's own cgroup v2
+	// directory (usage.go's readPeaks, which finds it the same way
+	// PodmanMeter already resolves a container's cgroup for its peaks),
+	// "" until a reading has found one. freeze.go's watcher is its one
+	// user: without a cgroupDir a lease is never a freeze candidate.
+	cgroupDir string
+	// budget is the lease's own time budget (timebudget.go), nil for a
+	// lease with none; freeze.go pauses and resumes it across a freeze
+	// so the frozen time spends nothing of the session's own budget.
+	budget *timeBudget
+	// frozen is when freeze.go's watcher last froze this lease's
+	// cgroup, zero while it is not frozen; frozenMemHigh is its
+	// cgroup's memory.high as freeze.go read it just before freezing,
+	// restored verbatim on thaw.
+	frozen        time.Time
+	frozenMemHigh string
 }
 
 // touch is the lease's session showing progress: its progress_at in the
@@ -795,6 +823,9 @@ func (r *Runtime) Run(ctx context.Context) error {
 	}
 	go r.WatchHost(hbCtx, r.HostProbePoll)
 	go r.watchPeaks(hbCtx)
+	if r.Pressure != nil {
+		go r.watchPressure(hbCtx)
+	}
 	r.probeCacheMountOnce(ctx)
 
 	var leases sync.WaitGroup

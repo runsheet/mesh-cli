@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"projectmesh.io/mesh-cli/internal/actor"
 	"projectmesh.io/mesh-cli/internal/meshapi"
@@ -73,6 +74,19 @@ type killedError struct {
 
 func (e *killedError) Error() string { return e.why }
 func (e *killedError) Unwrap() error { return errPodKilled }
+
+// frozenTooLongError is a lease freeze.go kept frozen past
+// PressureSettings.MaxFrozen: the host never calmed enough to thaw it,
+// so it is handed back infrastructure rather than left paused
+// forever.
+type frozenTooLongError struct {
+	kind      string
+	frozenFor time.Duration
+}
+
+func (e *frozenTooLongError) Error() string {
+	return fmt.Sprintf("%s lease frozen %s past max_frozen", e.kind, e.frozenFor.Round(time.Second))
+}
 
 // unservedTool is the first node tool the brief's kind names that this
 // node does not have, "" when it has them all.
@@ -198,12 +212,14 @@ func timedOutBeforeATest(res []validate.StepResult) bool {
 // credential_timeout (product, when Latchkey refused the product's
 // configuration), tool_unavailable, a harnessError's own cause
 // (cannot_run, model_rate_limited; harnessroute.go), a macLaneError's
-// (cannot_run; maclane.go), or none ("").
+// (cannot_run; maclane.go), a frozenTooLongError's (infrastructure;
+// freeze.go), or none ("").
 func infrastructureCause(err error) string {
 	var ce *credentialError
 	var te *toolUnavailableError
 	var he *harnessError
 	var me *macLaneError
+	var fe *frozenTooLongError
 	switch {
 	case errors.As(err, &he):
 		return he.cause
@@ -215,6 +231,8 @@ func infrastructureCause(err error) string {
 		return meshapi.CauseCredentialTimeout
 	case errors.As(err, &te):
 		return meshapi.CauseToolUnavailable
+	case errors.As(err, &fe):
+		return meshapi.CauseInfrastructure
 	}
 	return ""
 }

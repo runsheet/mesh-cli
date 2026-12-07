@@ -154,9 +154,60 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
   `SomeAvg60`, `FullAvg10`, `FullAvg60`), independent of the host-wide
   reading `HostProbe` already takes (`hostprobe_linux.go`'s own
   `parsePressureFile` reads only the `some` line, for that host-wide
-  reading alone). `Refuse` is not yet called from `Run`'s take loop —
-  this item is the reader, the settings and the gate; wiring it to a
-  live take, and the freeze itself, are a later item's.
+  reading alone). With `Runtime.Pressure` set, `Refuse` is asked once
+  a lease is taken — `runLease` (`lease.go`) and `runActor`
+  (`actorlease.go`) alike — and a refused lease is handed back
+  `cannot_run`, "the node took no new lease of this kind: <reason>",
+  the shape a lease the scheduler has no room for already takes; no
+  take request to Mesh changes.
+  **Freeze and thaw** (`internal/nodev1/freeze.go`): with
+  `Runtime.Pressure` set, `Run` starts `watchPressure`, which every
+  `Runtime.PressurePoll` (`DefaultPressurePoll`, 5s) runs
+  `tickPressure`: first every lease frozen at least
+  `PressureSettings.MaxFrozen` (`v1.pressure.max_frozen`,
+  `DefaultMaxFrozen` 20m) is ended; then, when `PressureGate.Calm`
+  says memory's `full` and CPU's `some` avg10 have both stayed at or
+  under half their admission thresholds for twice `Sustained` (2.5%
+  and 20% for 60s by default), every frozen lease is thawed; otherwise
+  at most one lease a tick is frozen — the oldest running lease not
+  already frozen or ending, with a known cgroup (`running.cgroupDir`,
+  which `readPeaks` records from `ContainerUse.Dir`), whose kind
+  `Freezable` names true and which `Refuse` would refuse now. So only
+  `Priority[0]` (or, with no `Priority`, any kind but the validation
+  ones) is ever frozen, and a kind with no `freezable: true` entry is
+  never frozen even when it is the lowest priority. `freeze` writes
+  `1` to the lease's `cgroup.freeze`, then reclaims memory: it reads
+  `memory.high`, keeps that value on the lease (`frozenMemHigh`), and
+  writes half of it, floored at 64 MiB (`reclaimMemoryHigh`; a `max`
+  becomes the floor), so the kernel reclaims the paused cgroup's
+  pages. It also pauses the lease's time budget (`timeBudget.Pause`,
+  recorded on the lease by `setBudget`). `thaw` writes `0`, writes the
+  kept `memory.high` back verbatim, and resumes the budget
+  (`timeBudget.Resume` moves the deadline out by the paused span and
+  re-arms the warning), so frozen time costs the session none of its
+  wall-clock budget. The supervisor's stall watch never escalates or
+  stops a frozen lease: `fleet.Live` reports it `Running: false`, which
+  `supervisor.Look` already skips, so `internal/supervisor` is
+  unchanged. A lease frozen past `max_frozen` is thawed first (a frozen
+  cgroup's tasks do not see even SIGKILL until thawed), then cancelled
+  with `frozenTooLongError` (`endFrozenTooLong`, the pattern
+  `fleet.Stall` uses), which `report`'s `infrastructureCause` turns
+  into a hand-back with cause `infrastructure`: none of the job's
+  retries are spent. A write to a cgroup file that fails is logged,
+  never fatal. `mesh node run` does not yet build a `PressureGate` or
+  a node-wide `PressureProbe` for `Runtime.Pressure`, so on a live node
+  none of this runs until a later item wires it.
+  `scripts/freeze-survival.sh <kind> <duration>` checks a kind before
+  an operator marks it `freezable`. It finds the oldest running lease
+  of that kind in `~/.mesh/node-v1/node.status`, its container through
+  podman's `mesh.v1.lease` label, and its cgroup through
+  `/proc/<pid>/cgroup`. It freezes the lease for the duration, thaws
+  it, and prints `resumed: yes|no`: whether the cgroup's `cpu.stat`
+  `usage_usec` rose after the thaw. It always thaws on exit. It exits
+  0 once it has frozen and thawed a lease, and 1 when no lease of the
+  kind runs. `MESH_STATUS`, `PODMAN`, `PROC`, `CGROUP_ROOT` and
+  `RESUME_WAIT` override its paths; `scripts/freeze_survival_test.go`
+  runs it against a fake runtime of this kind.
 - `internal/latchkey/` + `internal/auth/token.go`: the machine
   credential — Latchkey's device flow, the rotating refresh grant, and
   the `~/.mesh/token` that holds either shape behind one `TokenSource`
