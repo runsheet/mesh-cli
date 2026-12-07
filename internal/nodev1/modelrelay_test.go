@@ -19,6 +19,8 @@ import (
 
 	"projectmesh.io/mesh-cli/internal/harness/session/sessiontest"
 	"projectmesh.io/mesh-cli/internal/meshapi"
+	"projectmesh.io/mesh-cli/internal/nodev1/pricing"
+	"projectmesh.io/mesh-cli/internal/sessionproxy"
 )
 
 // nodeOwnSecret is a model key in the node's own environment.
@@ -101,6 +103,241 @@ func callModel(base, path, auth string) int {
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	return resp.StatusCode
+}
+
+// meteredAccount is a sessionAccount serving provider on upstream's
+// origin, its model credential the node's own fake key: enough to
+// drive a call through model() and meteringTransport directly, with
+// no Latchkey or lease rig, metering every call onto a meter and
+// prices of its own.
+func meteredAccount(provider, upstream string) *sessionAccount {
+	return &sessionAccount{
+		auth:     modelAuth{provider: provider, header: "Authorization", bearer: true},
+		own:      "fake-key",
+		upstream: upstream,
+		meter:    newModelMeter(),
+		prices:   pricing.NewTable(),
+	}
+}
+
+// fakeVendorServer answers every request body with body, as contentType.
+func fakeVendorServer(t *testing.T, contentType, body string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", contentType)
+		io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// callModelFull calls provider's path at base (ListenModel's own, so
+// base+ModelPrefix+provider+path is the full relay route), the
+// request's run_id set when not "".
+func callModelFull(t *testing.T, base, provider, path, runID, body string) int {
+	t.Helper()
+	req, err := http.NewRequest("POST", base+sessionproxy.ModelPrefix+provider+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+ModelDummy)
+	if runID != "" {
+		req.Header.Set(RunIDHeader, runID)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode
+}
+
+// servedModel is a's model route, served on a loopback port
+// (ListenModel), closed when t ends.
+func servedModel(t *testing.T, a *sessionAccount, ups map[string]string) string {
+	t.Helper()
+	p := &sessionproxy.Proxy{Model: a.model(ups, t.Logf, "lse_1")}
+	base, err := p.ListenModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	return base
+}
+
+// The relay reads usage from an Anthropic Messages answer, streamed
+// and not, and records it — input, output, cache read and cache write
+// tokens, and its price in cents — on the call's run_id (mesh-specs
+// ADR 022 item 5).
+func TestMeteringRecordsAnthropicUsage(t *testing.T) {
+	for _, c := range []struct {
+		name, contentType, body string
+	}{
+		{"not streamed", "application/json",
+			`{"id":"msg_01","type":"message","model":"claude-opus-5-5","content":[{"type":"text","text":"hi"}],` +
+				`"usage":{"input_tokens":12,"cache_creation_input_tokens":3,"cache_read_input_tokens":5,"output_tokens":7}}`},
+		{"streamed", "text/event-stream",
+			"event: message_start\n" +
+				`data: {"type":"message_start","message":{"id":"msg_01","model":"claude-opus-5-5",` +
+				`"usage":{"input_tokens":12,"cache_creation_input_tokens":3,"cache_read_input_tokens":5,"output_tokens":0}}}` + "\n\n" +
+				"event: content_block_delta\n" +
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}` + "\n\n" +
+				"event: message_delta\n" +
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}` + "\n\n" +
+				"event: message_stop\n" + `data: {"type":"message_stop"}` + "\n\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			upstream := fakeVendorServer(t, c.contentType, c.body)
+			a := meteredAccount("anthropic", upstream)
+			a.prices.Set("claude-opus-5-5", pricing.Price{Input: 2, Output: 10, CacheRead: 0.2, CacheWrite: 2.5})
+			base := servedModel(t, a, map[string]string{"anthropic": upstream})
+			if code := callModelFull(t, base, "anthropic", "/v1/messages", "run-1", `{"model":"claude-opus-5-5"}`); code != 200 {
+				t.Fatalf("the call answered %d", code)
+			}
+			recs := a.meter.records("run-1")
+			if len(recs) != 1 {
+				t.Fatalf("recorded %d call(s) on run-1, want 1", len(recs))
+			}
+			r := recs[0]
+			want := CallUsage{InputTokens: 12, OutputTokens: 7, CacheReadTokens: 5, CacheWriteTokens: 3}
+			if r.Usage != want || r.Model != "claude-opus-5-5" {
+				t.Fatalf("recorded %+v, want usage %+v model claude-opus-5-5", r, want)
+			}
+			if wantCents := (12.0*2 + 7*10 + 5*0.2 + 3*2.5) / 1e6; r.Cents != wantCents {
+				t.Fatalf("recorded %v cents, want %v", r.Cents, wantCents)
+			}
+		})
+	}
+}
+
+// The relay reads usage from an OpenAI Chat Completions answer,
+// streamed and not, including a reasoning model's completion_tokens,
+// which already counts its reasoning tokens (adr-022 item 5: "Codex
+// reasoning tokens count as output"), and records it on the call's
+// run_id.
+func TestMeteringRecordsOpenAIUsage(t *testing.T) {
+	for _, c := range []struct {
+		name, contentType, body string
+	}{
+		{"not streamed", "application/json",
+			`{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-5-codex",` +
+				`"choices":[{"message":{"role":"assistant","content":"hi"}}],` +
+				`"usage":{"prompt_tokens":20,"completion_tokens":15,"total_tokens":35,` +
+				`"prompt_tokens_details":{"cached_tokens":4},"completion_tokens_details":{"reasoning_tokens":6}}}`},
+		{"streamed", "text/event-stream",
+			`data: {"id":"chatcmpl-1","object":"chat.completion.chunk","model":"gpt-5-codex",` +
+				`"choices":[{"delta":{"content":"hi"}}],"usage":null}` + "\n\n" +
+				`data: {"id":"chatcmpl-1","object":"chat.completion.chunk","model":"gpt-5-codex","choices":[],` +
+				`"usage":{"prompt_tokens":20,"completion_tokens":15,"total_tokens":35,` +
+				`"prompt_tokens_details":{"cached_tokens":4},"completion_tokens_details":{"reasoning_tokens":6}}}` + "\n\n" +
+				"data: [DONE]\n\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			upstream := fakeVendorServer(t, c.contentType, c.body)
+			a := meteredAccount("openai", upstream)
+			a.prices.Set("gpt-5-codex", pricing.Price{Input: 1.5, Output: 6})
+			base := servedModel(t, a, map[string]string{"openai": upstream})
+			if code := callModelFull(t, base, "openai", "/v1/chat/completions", "run-2", `{"model":"gpt-5-codex"}`); code != 200 {
+				t.Fatalf("the call answered %d", code)
+			}
+			recs := a.meter.records("run-2")
+			if len(recs) != 1 {
+				t.Fatalf("recorded %d call(s) on run-2, want 1", len(recs))
+			}
+			r := recs[0]
+			// completion_tokens (15) already counts the 6 reasoning tokens
+			want := CallUsage{InputTokens: 20, OutputTokens: 15, CacheReadTokens: 4}
+			if r.Usage != want || r.Model != "gpt-5-codex" {
+				t.Fatalf("recorded %+v, want usage %+v model gpt-5-codex", r, want)
+			}
+			if wantCents := (20.0*1.5 + 15*6) / 1e6; r.Cents != wantCents {
+				t.Fatalf("recorded %v cents, want %v", r.Cents, wantCents)
+			}
+		})
+	}
+}
+
+// Acceptance: "A mesh-cli relay test feeding a recorded Google
+// response (streamed and not) asserts the same input, output, cache
+// read and cache write tokens and cents are recorded on the call's
+// run_id, as for Anthropic and OpenAI." Gemini's own reasoning tokens
+// (thoughtsTokenCount) fold into output the same way.
+func TestMeteringRecordsGoogleUsage(t *testing.T) {
+	for _, c := range []struct {
+		name, contentType, body string
+	}{
+		{"not streamed", "application/json",
+			`{"candidates":[{"content":{"parts":[{"text":"hi"}],"role":"model"},"finishReason":"STOP"}],` +
+				`"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":8,"totalTokenCount":21,` +
+				`"cachedContentTokenCount":2,"thoughtsTokenCount":3},"modelVersion":"gemini-3-pro"}`},
+		{"streamed", "text/event-stream",
+			`data: {"candidates":[{"content":{"parts":[{"text":"h"}]}}],"modelVersion":"gemini-3-pro"}` + "\n\n" +
+				`data: {"candidates":[{"content":{"parts":[{"text":"i"}]},"finishReason":"STOP"}],` +
+				`"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":8,"totalTokenCount":21,` +
+				`"cachedContentTokenCount":2,"thoughtsTokenCount":3},"modelVersion":"gemini-3-pro"}` + "\n\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			upstream := fakeVendorServer(t, c.contentType, c.body)
+			a := meteredAccount("google", upstream)
+			a.prices.Set("gemini-3-pro", pricing.Price{Input: 1, Output: 4, CacheRead: 0.1})
+			base := servedModel(t, a, map[string]string{"google": upstream})
+			if code := callModelFull(t, base, "google", "/v1beta/models/gemini-3-pro:generateContent", "run-3", `{}`); code != 200 {
+				t.Fatalf("the call answered %d", code)
+			}
+			recs := a.meter.records("run-3")
+			if len(recs) != 1 {
+				t.Fatalf("recorded %d call(s) on run-3, want 1", len(recs))
+			}
+			r := recs[0]
+			want := CallUsage{InputTokens: 10, OutputTokens: 11, CacheReadTokens: 2}
+			if r.Usage != want || r.Model != "gemini-3-pro" {
+				t.Fatalf("recorded %+v, want usage %+v model gemini-3-pro", r, want)
+			}
+			if wantCents := (10.0*1 + 11*4 + 2*0.1) / 1e6; r.Cents != wantCents {
+				t.Fatalf("recorded %v cents, want %v", r.Cents, wantCents)
+			}
+		})
+	}
+}
+
+// Acceptance: "A mesh-cli test: raising a price in the price table
+// creates a new revision, while a call already recorded under the
+// prior revision still reports its original price and revision id
+// unchanged." At the relay level: two calls on the same model, a
+// price raise between them, each call's own MeterRecord keeping its
+// own revision and cents.
+func TestMeteringKeepsACallsPriceAfterThePriceIsRaised(t *testing.T) {
+	upstream := fakeVendorServer(t, "application/json",
+		`{"id":"msg_01","type":"message","model":"claude-opus-5-5","content":[],`+
+			`"usage":{"input_tokens":100,"output_tokens":50,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}`)
+	a := meteredAccount("anthropic", upstream)
+	rev1 := a.prices.Set("claude-opus-5-5", pricing.Price{Input: 2, Output: 10})
+	base := servedModel(t, a, map[string]string{"anthropic": upstream})
+
+	if code := callModelFull(t, base, "anthropic", "/v1/messages", "run-a", `{}`); code != 200 {
+		t.Fatalf("the first call answered %d", code)
+	}
+	rev2 := a.prices.Set("claude-opus-5-5", pricing.Price{Input: 4, Output: 20})
+	if rev2 == rev1 {
+		t.Fatalf("raising the price did not open a new revision")
+	}
+	if code := callModelFull(t, base, "anthropic", "/v1/messages", "run-b", `{}`); code != 200 {
+		t.Fatalf("the second call answered %d", code)
+	}
+
+	first := a.meter.records("run-a")
+	second := a.meter.records("run-b")
+	if len(first) != 1 || len(second) != 1 {
+		t.Fatalf("recorded %d call(s) on run-a, %d on run-b; want 1 each", len(first), len(second))
+	}
+	if first[0].Revision != rev1 || first[0].Cents != (100.0*2+50*10)/1e6 {
+		t.Fatalf("the call before the raise now reports %+v", first[0])
+	}
+	if second[0].Revision != rev2 || second[0].Cents != (100.0*4+50*20)/1e6 {
+		t.Fatalf("the call after the raise reports %+v", second[0])
+	}
 }
 
 // No model key in the session (ADR 001 amendment "model relay"): a
