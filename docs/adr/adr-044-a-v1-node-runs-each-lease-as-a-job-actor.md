@@ -1546,3 +1546,43 @@ gate needs free, a new 1-cpu `Build` ask is still refused naming
 enough once a gate is waiting. Releasing the remaining two builds frees
 the gate's own 16 cpus; its `Take` is granted, and a `Build` ask tried
 only after is admitted again.
+
+### Amendment, 2026-12-07: a build held behind a gate validation ages
+
+Goal `a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node`,
+item 4, extending item 3's amendment above. Item 3 refuses a `Build`
+ask for as long as any `Gate` ask waits, however long that is: a gate
+backlog that keeps being topped up — one gate validation granted, the
+next already waiting before the first new build is ever tried — could
+hold a build back indefinitely, not just delay it. `Scheduler.BuildAging`
+bounds that: a `time.Duration` field on `Scheduler`, zero (the default)
+leaving item 3's behaviour exactly as it was, nothing in this amendment
+changing a node that never sets it.
+
+`behindGateLocked` (`buildgate.go`) now tracks, per `Ask.Owner`, the
+first time its `Build` ask was refused "behind gate validation"
+(`Scheduler.buildWaitSince`, under the same lock as everything else the
+scheduler holds). A `Build` ask refused again is admitted, however long
+the `Gate` ask it was behind still waits, once `BuildAging` has passed
+since that first refusal — `Logf` hears it, naming the owner and the
+aging — and its aging clock is dropped once it is granted. Every clock
+is dropped together the moment `gateWaiting` itself falls back to zero
+(`clearBuildAgingLocked`, called from `Take`'s own `Gate` bookkeeping):
+a later, unrelated gate backlog starts its owners' aging fresh rather
+than inheriting a stale first-refusal time left over from one that
+already ended. No job kind sets `BuildAging` yet; it is the scheduler's
+own knob alone, read by nothing else in this repository today.
+
+`TestABuildPastItsAgingIsAdmittedAheadOfAWaitingGateValidation`
+(`internal/scheduler/buildgate_test.go`) sets `BuildAging` to 20
+minutes and a fake `Now`, fills all but one cpu of a 17-cpu node with a
+`Build` lease, starts a `Gate` ask for 16 cpus waiting in `Take`, and
+tries a 1-cpu `Build` ask twice more — refused "behind gate validation"
+both at the first try and again 19 minutes later, the gate's own ask
+still waiting throughout. Advancing the fake clock a further 2 minutes,
+past the 20-minute `BuildAging`, admits the same ask, and `Logf` is
+asserted to have named it (and the 20-minute aging) in a line. The
+gate's own ask is still unmet at that point — the test asserts its
+`Take` has not yet returned — and is granted only once the first build
+is released and its cpus freed, confirming the aged-in build went
+ahead of the gate without ever satisfying it.

@@ -175,6 +175,14 @@ type Scheduler struct {
 	Now func() time.Time
 	// Logf hears leases that lapse; nothing is logged when nil.
 	Logf func(format string, args ...any)
+	// BuildAging bounds how long a Build ask may be refused "behind
+	// gate validation" before it is admitted anyway, however long the
+	// Gate ask it was behind still waits (buildgate.go, goal
+	// a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-4).
+	// Zero, the default, is no aging: a Build ask waits behind a
+	// waiting Gate ask for as long as item 3 always had it wait. No job
+	// kind sets it yet.
+	BuildAging time.Duration
 
 	mu    sync.Mutex
 	total Capacity
@@ -189,6 +197,9 @@ type Scheduler struct {
 	exclusiveWaiting int
 	// gateWaiting counts Gate asks waiting in Take (buildgate.go).
 	gateWaiting int
+	// buildWaitSince is, per Build ask's owner, when it was first
+	// refused "behind gate validation"; its aging clock (buildgate.go).
+	buildWaitSince map[string]time.Time
 	// allWaiting is the all-or-nothing takes waiting in TakeAll, oldest
 	// first, and allN the last ticket given (takeall.go).
 	allWaiting []allWaiter
@@ -442,6 +453,9 @@ func (s *Scheduler) grantLocked(ask Ask) (*Lease, error) {
 	s.n++
 	l := &Lease{s: s, n: s.n, ask: ask, since: now, expires: now.Add(ttlOf(ask)), drawn: d}
 	s.leases = append(s.leases, l)
+	if ask.Build {
+		delete(s.buildWaitSince, ask.Owner)
+	}
 	s.broadcastLocked()
 	return l, nil
 }
@@ -465,6 +479,9 @@ func (s *Scheduler) Take(ctx context.Context, ask Ask) (*Lease, error) {
 		defer func() {
 			s.mu.Lock()
 			s.gateWaiting--
+			if s.gateWaiting == 0 {
+				s.clearBuildAgingLocked()
+			}
 			s.broadcastLocked()
 			s.mu.Unlock()
 		}()
