@@ -19,6 +19,8 @@ import (
 
 	"projectmesh.io/mesh-cli/internal/harness/session/sessiontest"
 	"projectmesh.io/mesh-cli/internal/meshapi"
+	"projectmesh.io/mesh-cli/internal/nodev1/pricing"
+	"projectmesh.io/mesh-cli/internal/sessionproxy"
 )
 
 // nodeOwnSecret is a model key in the node's own environment.
@@ -527,9 +529,13 @@ func TestARebindingBaseURLNeverReachesAPrivateAddress(t *testing.T) {
 		t.Fatalf("the public answer at the check was refused: %v", err)
 	}
 	m := a.model(map[string]string{"openai": base}, t.Logf, "lse_1")
-	tr, ok := m.Transport.(*http.Transport)
+	mt, ok := m.Transport.(*meteringTransport)
 	if !ok {
-		t.Fatalf("the account's route has no pinned transport: %T", m.Transport)
+		t.Fatalf("the account's route is not metered: %T", m.Transport)
+	}
+	tr, ok := mt.next.(*http.Transport)
+	if !ok {
+		t.Fatalf("the account's route has no pinned transport: %T", mt.next)
 	}
 	tr.TLSClientConfig = &tls.Config{RootCAs: srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}
 	resp, err := (&http.Client{Transport: tr}).Get(base + "/chat/completions")
@@ -577,7 +583,7 @@ func TestAPinnedBaseURLKeepsItsHostnameForTLS(t *testing.T) {
 	if _, err := a.upstreamsWith(nil); err != nil {
 		t.Fatal(err)
 	}
-	tr := a.model(nil, t.Logf, "lse_1").Transport.(*http.Transport)
+	tr := a.model(nil, t.Logf, "lse_1").Transport.(*meteringTransport).next.(*http.Transport)
 	tr.TLSClientConfig = &tls.Config{RootCAs: srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}
 	resp, err := (&http.Client{Transport: tr}).Get(base + "/chat/completions")
 	if err != nil {
@@ -586,5 +592,293 @@ func TestAPinnedBaseURLKeepsItsHostnameForTLS(t *testing.T) {
 	resp.Body.Close()
 	if len(dialled) != 1 || dialled[0] != "93.184.216.34:"+port || sni != "example.com" {
 		t.Fatalf("dialled %v, SNI %q", dialled, sni)
+	}
+}
+
+// writeSSE writes events as an SSE stream, each "data:" line flushed on
+// its own, the way a streamed model answer reaches the relay one event
+// at a time.
+func writeSSE(w http.ResponseWriter, events []string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	flusher, _ := w.(http.Flusher)
+	for _, e := range events {
+		io.WriteString(w, "data: "+e+"\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+}
+
+// meteredCall serves a's own model route on srv and sends one request
+// through it, runID on its header, as a session's harness would; it
+// answers the call's status.
+func meteredCall(t *testing.T, a *sessionAccount, provider, srvURL, path, runID, dummyHeader string) int {
+	t.Helper()
+	p := &sessionproxy.Proxy{}
+	if err := a.serve(p, map[string]string{provider: srvURL}, t.Logf, "lse_1"); err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	t.Cleanup(func() { p.Close() })
+	req, err := http.NewRequest("POST", a.base+sessionproxy.ModelPrefix+provider+path, strings.NewReader(`{"model":"placeholder"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(dummyHeader, ModelDummy)
+	if runID != "" {
+		req.Header.Set(RunIDHeader, runID)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("the relay call: %v", err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+// Anthropic calls — streamed (the Messages API's own message_start and
+// message_delta events) and not — are metered on the run_id the
+// request carried: input, output, cache read and cache write tokens,
+// and their price under the account's own price table (mesh-specs
+// ADR 022 §5).
+func TestAnthropicCallsAreMeteredByRunID(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		streamed  bool
+		wantUsage pricing.Usage
+	}{
+		{"streamed", true, pricing.Usage{Input: 100, Output: 42, CacheRead: 30, CacheWrite: 20}},
+		{"not streamed", false, pricing.Usage{Input: 50, Output: 75, CacheRead: 10, CacheWrite: 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.Copy(io.Discard, r.Body)
+				if tc.streamed {
+					writeSSE(w, []string{
+						`{"type":"message_start","message":{"id":"msg_1","model":"claude-haiku-4-5","usage":{"input_tokens":100,"output_tokens":0,"cache_creation_input_tokens":20,"cache_read_input_tokens":30}}}`,
+						`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`,
+						`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":42}}`,
+						`{"type":"message_stop"}`,
+					})
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"id":"msg_2","type":"message","model":"claude-haiku-4-5","usage":{"input_tokens":50,"output_tokens":75,"cache_creation_input_tokens":5,"cache_read_input_tokens":10}}`)
+			}))
+			t.Cleanup(srv.Close)
+
+			a := &sessionAccount{auth: modelAuth{provider: "anthropic", header: "X-Api-Key", envVar: "ANTHROPIC_API_KEY"}, own: "sk-ant-test"}
+			a.meterFor().Table().Set("claude-haiku-4-5", pricing.Price{Input: 300, Output: 1500, CacheRead: 30, CacheWrite: 375})
+
+			if status := meteredCall(t, a, "anthropic", srv.URL, "/v1/messages", "run_1", "X-Api-Key"); status != http.StatusOK {
+				t.Fatalf("the relay call answered %d", status)
+			}
+			recs := a.meterFor().Records("run_1")
+			if len(recs) != 1 {
+				t.Fatalf("got %d records, want 1: %+v", len(recs), recs)
+			}
+			rec := recs[0]
+			if rec.Usage != tc.wantUsage {
+				t.Fatalf("usage %+v, want %+v", rec.Usage, tc.wantUsage)
+			}
+			if rec.Model != "claude-haiku-4-5" || rec.Provider != "anthropic" {
+				t.Fatalf("model %q provider %q", rec.Model, rec.Provider)
+			}
+			entry, ok := a.meterFor().Table().Entry("claude-haiku-4-5")
+			if !ok {
+				t.Fatal("the price table lost its entry")
+			}
+			if wantCents := entry.Price.Cents(tc.wantUsage); rec.Cents != wantCents {
+				t.Fatalf("cents %v, want %v", rec.Cents, wantCents)
+			}
+			if rec.Revision != entry.Revision {
+				t.Fatalf("revision %d, want %d", rec.Revision, entry.Revision)
+			}
+		})
+	}
+}
+
+// OpenAI calls — streamed (stream_options' own final usage chunk) and
+// not — are metered the same way; completion_tokens/output_tokens
+// already includes Codex's reasoning tokens, so output is exactly that
+// field, no arithmetic of its own.
+func TestOpenAICallsAreMeteredByRunID(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		streamed  bool
+		wantUsage pricing.Usage
+	}{
+		{"streamed", true, pricing.Usage{Input: 160, Output: 150, CacheRead: 40}},
+		{"not streamed", false, pricing.Usage{Input: 160, Output: 150, CacheRead: 40}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.Copy(io.Discard, r.Body)
+				if tc.streamed {
+					writeSSE(w, []string{
+						`{"id":"chatcmpl-1","object":"chat.completion.chunk","model":"gpt-5-mini","choices":[{"delta":{"content":"hi"}}],"usage":null}`,
+						`{"id":"chatcmpl-1","object":"chat.completion.chunk","model":"gpt-5-mini","choices":[],"usage":{"prompt_tokens":200,"completion_tokens":150,"total_tokens":350,"prompt_tokens_details":{"cached_tokens":40},"completion_tokens_details":{"reasoning_tokens":60}}}`,
+						"[DONE]",
+					})
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"id":"chatcmpl-2","object":"chat.completion","model":"gpt-5-mini","choices":[],"usage":{"prompt_tokens":200,"completion_tokens":150,"total_tokens":350,"prompt_tokens_details":{"cached_tokens":40},"completion_tokens_details":{"reasoning_tokens":60}}}`)
+			}))
+			t.Cleanup(srv.Close)
+
+			a := &sessionAccount{auth: modelAuth{provider: "openai", header: "Authorization", bearer: true, envVar: "OPENAI_API_KEY"}, own: "sk-oai-test"}
+			a.meterFor().Table().Set("gpt-5-mini", pricing.Price{Input: 250, Output: 1000})
+
+			if status := meteredCall(t, a, "openai", srv.URL, "/v1/chat/completions", "run_2", "Authorization"); status != http.StatusOK {
+				t.Fatalf("the relay call answered %d", status)
+			}
+			recs := a.meterFor().Records("run_2")
+			if len(recs) != 1 {
+				t.Fatalf("got %d records, want 1: %+v", len(recs), recs)
+			}
+			rec := recs[0]
+			if rec.Usage != tc.wantUsage {
+				t.Fatalf("usage %+v, want %+v (completion_tokens already counts the reasoning tokens as output)", rec.Usage, tc.wantUsage)
+			}
+			if rec.Model != "gpt-5-mini" || rec.Provider != "openai" {
+				t.Fatalf("model %q provider %q", rec.Model, rec.Provider)
+			}
+			entry, ok := a.meterFor().Table().Entry("gpt-5-mini")
+			if !ok {
+				t.Fatal("the price table lost its entry")
+			}
+			if wantCents := entry.Price.Cents(tc.wantUsage); rec.Cents != wantCents {
+				t.Fatalf("cents %v, want %v", rec.Cents, wantCents)
+			}
+		})
+	}
+}
+
+// A call with no run_id (nothing of this item's own reach sets one
+// yet) is relayed exactly as before: metered nowhere, never refused.
+func TestACallWithNoRunIDIsNotMetered(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"msg_3","type":"message","model":"claude-haiku-4-5","usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	a := &sessionAccount{auth: modelAuth{provider: "anthropic", header: "X-Api-Key", envVar: "ANTHROPIC_API_KEY"}, own: "sk-ant-test"}
+	if status := meteredCall(t, a, "anthropic", srv.URL, "/v1/messages", "", "X-Api-Key"); status != http.StatusOK {
+		t.Fatalf("the relay call answered %d", status)
+	}
+	if recs := a.meterFor().Records(""); len(recs) != 0 {
+		t.Fatalf("a call with no run_id was metered: %+v", recs)
+	}
+}
+
+// Google's generateContent/streamGenerateContent answers are metered
+// the same way as Anthropic's and OpenAI's: usageMetadata's own
+// promptTokenCount, candidatesTokenCount, cachedContentTokenCount and
+// thoughtsTokenCount (a thinking model's own reasoning tokens, counted
+// as output). Google vendor wiring (authOf, relayEnv) is a later item
+// (ADR 022 Order of Work #6), so this drives meteringTransport directly
+// — the same code path a wired sessionAccount would reach through
+// model() — rather than through a sessionAccount.
+func TestGoogleCallsAreMeteredByRunID(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		streamed  bool
+		wantUsage pricing.Usage
+	}{
+		{"streamed", true, pricing.Usage{Input: 65, Output: 50, CacheRead: 15}},
+		{"not streamed", false, pricing.Usage{Input: 65, Output: 50, CacheRead: 15}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.Copy(io.Discard, r.Body)
+				if tc.streamed {
+					writeSSE(w, []string{
+						`{"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}`,
+						`{"candidates":[{"content":{"parts":[{"text":" there"}]}}],"usageMetadata":{"promptTokenCount":80,"candidatesTokenCount":45,"cachedContentTokenCount":15,"thoughtsTokenCount":5},"modelVersion":"gemini-2.5-flash"}`,
+					})
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"candidates":[],"usageMetadata":{"promptTokenCount":80,"candidatesTokenCount":45,"cachedContentTokenCount":15,"thoughtsTokenCount":5},"modelVersion":"gemini-2.5-flash"}`)
+			}))
+			t.Cleanup(srv.Close)
+
+			meter := NewMeter(pricing.NewTable())
+			meter.Table().Set("gemini-2.5-flash", pricing.Price{Input: 75, Output: 300, CacheRead: 20})
+			mt := &meteringTransport{provider: "google", meter: meter}
+
+			action := "generateContent"
+			if tc.streamed {
+				action = "streamGenerateContent?alt=sse"
+			}
+			req, err := http.NewRequest("POST", srv.URL+"/v1beta/models/gemini-2.5-flash:"+action, strings.NewReader(`{}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set(RunIDHeader, "run_3")
+			resp, err := mt.RoundTrip(req)
+			if err != nil {
+				t.Fatalf("RoundTrip: %v", err)
+			}
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+
+			recs := meter.Records("run_3")
+			if len(recs) != 1 {
+				t.Fatalf("got %d records, want 1: %+v", len(recs), recs)
+			}
+			rec := recs[0]
+			if rec.Usage != tc.wantUsage {
+				t.Fatalf("usage %+v, want %+v", rec.Usage, tc.wantUsage)
+			}
+			if rec.Model != "gemini-2.5-flash" || rec.Provider != "google" {
+				t.Fatalf("model %q provider %q", rec.Model, rec.Provider)
+			}
+			entry, ok := meter.Table().Entry("gemini-2.5-flash")
+			if !ok {
+				t.Fatal("the price table lost its entry")
+			}
+			if wantCents := entry.Price.Cents(tc.wantUsage); rec.Cents != wantCents {
+				t.Fatalf("cents %v, want %v", rec.Cents, wantCents)
+			}
+		})
+	}
+}
+
+// Raising a model's price after a call was already metered under the
+// price before it never reaches that call: Meter.record prices from
+// the Table's own Entry, kept by value, same guarantee as pricing's
+// own TestRaisingAPriceCreatesANewRevisionPriorCallsKeepTheirs, now
+// through the Meter a session's calls are actually recorded on.
+func TestARaisedPriceNeverReachesAnAlreadyMeteredCall(t *testing.T) {
+	meter := NewMeter(pricing.NewTable())
+	rev1 := meter.Table().Set("claude-haiku-4-5", pricing.Price{Input: 300, Output: 1500})
+	u := pricing.Usage{Input: 1000, Output: 1000}
+	rec := meter.record("run_4", "anthropic", "claude-haiku-4-5", u)
+	if rec.Revision != rev1 {
+		t.Fatalf("revision %d, want %d", rec.Revision, rev1)
+	}
+	firstCents := rec.Cents
+
+	rev2 := meter.Table().Set("claude-haiku-4-5", pricing.Price{Input: 600, Output: 3000})
+	if rev2 == rev1 {
+		t.Fatalf("raising the price did not create a new revision: %d == %d", rev2, rev1)
+	}
+
+	got := meter.Records("run_4")
+	if len(got) != 1 {
+		t.Fatalf("got %d records, want 1", len(got))
+	}
+	if got[0].Revision != rev1 || got[0].Cents != firstCents {
+		t.Fatalf("a call's own record changed after the price was raised: now revision %d cents %v, was revision %d cents %v",
+			got[0].Revision, got[0].Cents, rev1, firstCents)
+	}
+
+	rec2 := meter.record("run_5", "anthropic", "claude-haiku-4-5", u)
+	if rec2.Revision != rev2 || rec2.Cents == firstCents {
+		t.Fatalf("a call made after the raise did not price under the new revision: %+v", rec2)
 	}
 }
