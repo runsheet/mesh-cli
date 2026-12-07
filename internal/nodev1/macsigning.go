@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"projectmesh.io/mesh-cli/internal/meshapi"
 )
@@ -105,14 +107,82 @@ type macKeychain interface {
 // lease's own temporary keychain is a plain file at path, never added
 // to any search list, so nothing but a caller naming its path by hand
 // ever opens it.
+//
+// Create and Import never put the keychain password or the
+// certificate's unlock password on `security`'s own command line:
+// `ps`/`/proc/<pid>/cmdline` hand a process's argv to any other
+// process sharing this host's operator account (the mac lane has no
+// Linux-style per-tenant OS-user isolation; AGENTS.md), which would
+// let a co-resident process recover the password and, with it, decrypt
+// the keychain-db this file also leaves briefly on disk — the one
+// thing the carried-credential model above is built to keep out of
+// reach ("held in the relay process's memory alone"). `security -i`
+// reads whole commands, password included, from its own stdin instead
+// (a documented escape from the argv problem: the oskeychain project
+// uses the same `-i` stdin channel for `add-generic-password`), so the
+// password is never in this process's argv or environment — only on a
+// pipe private to the child.
 type securityKeychain struct{}
 
+// runSecurityInteractive runs `security -i`, feeding it cmds one per
+// line on stdin and nothing on argv. Its own error (an exit status) is
+// safe to return as is: unlike stderr, which can echo a bad line back,
+// nothing here captures or propagates `security`'s stderr, so a cmds
+// entry carrying a password never reaches a log or a hand-back reason
+// through this path.
+func runSecurityInteractive(cmds ...string) error {
+	cmd := exec.Command("security", "-i")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	for _, line := range cmds {
+		if _, err := io.WriteString(stdin, line+"\n"); err != nil {
+			stdin.Close()
+			_ = cmd.Wait()
+			return err
+		}
+	}
+	if err := stdin.Close(); err != nil {
+		_ = cmd.Wait()
+		return err
+	}
+	return cmd.Wait()
+}
+
+// securityQuote quotes s the way `security -i`'s own line parser
+// expects a token that may hold spaces or quotes: wrapped in double
+// quotes, its own backslashes and double quotes escaped.
+func securityQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		if r == '"' || r == '\\' {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
 func (securityKeychain) Create(path, password string) error {
-	return exec.Command("security", "create-keychain", "-p", password, path).Run()
+	line := fmt.Sprintf("create-keychain -p %s %s", securityQuote(password), securityQuote(path))
+	if err := runSecurityInteractive(line); err != nil {
+		return fmt.Errorf("security create-keychain: %w", err)
+	}
+	return nil
 }
 
 func (securityKeychain) Import(path, certPath, certPassword string) error {
-	return exec.Command("security", "import", certPath, "-k", path, "-P", certPassword, "-T", "/usr/bin/codesign").Run()
+	line := fmt.Sprintf("import %s -k %s -P %s -T %s", securityQuote(certPath), securityQuote(path), securityQuote(certPassword), securityQuote("/usr/bin/codesign"))
+	if err := runSecurityInteractive(line); err != nil {
+		return fmt.Errorf("security import: %w", err)
+	}
+	return nil
 }
 
 func (securityKeychain) Delete(path string) error {

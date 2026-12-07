@@ -654,7 +654,17 @@ there is no request for the relay to inject them into.
    in the keychain — for the session's own build tools to read directly
    by path. No request of the session's ever carries it, so the relay's
    redaction, canary scan and untouched-path rules above have nothing
-   to do with it.
+   to do with it. Neither `security` call puts the keychain password or
+   the certificate's unlock password on its own command line: the mac
+   lane shares one operator account across leases with no per-tenant
+   OS-user isolation (AGENTS.md), so a process's argv
+   (`ps`, `/proc/<pid>/cmdline`) is any co-resident process's to read,
+   which combined with the keychain-db briefly on disk would hand a
+   password-bearing argv the means to decrypt it. `securityKeychain`
+   (`internal/nodev1/macsigning.go`) instead runs `security -i` and
+   feeds it each command, password included, on the child's own stdin
+   — a pipe private to it, never argv or environment
+   (`TestSecurityKeychainNeverPutsSecretsOnArgv`).
 3. **Confined to the lease's own pod.** Every mobile_build lease opens
    a pod (`openLeasePod`, `internal/nodev1/podsession.go`): a
    Podman-sandboxed one, and, since the macOS lane's own item 6 wired
@@ -676,3 +686,6 @@ mobile_build lease against a fake Latchkey serving all four refs, and a
 second case where the fake refuses the certificate ref.
 `TestMacSigningDirIsTheLeasesPodsOwnMount` opens a mobile_build lease's
 pod directly, on either lane, and inspects its `Mounts`.
+`TestSecurityKeychainNeverPutsSecretsOnArgv` stands a fake `security`
+in for the real binary and checks both passwords land only on its
+stdin, never its argv.

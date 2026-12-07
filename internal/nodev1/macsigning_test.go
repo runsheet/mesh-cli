@@ -260,3 +260,62 @@ func TestMacSigningDirIsTheLeasesPodsOwnMount(t *testing.T) {
 		})
 	}
 }
+
+// securityKeychain's Create and Import never put the keychain password
+// or the certificate's unlock password on `security`'s own argv:
+// another process sharing this host's operator account can read a
+// process's command line (`ps`, `/proc/<pid>/cmdline`), and the mac
+// lane has no per-tenant OS-user isolation to stop it (AGENTS.md).
+// This test stands a fake `security` in for the real binary — a shell
+// script that records its own argv and drains its stdin to separate
+// files — and checks both passwords land only in the stdin log, never
+// the argv one (ADR-046 amendment 2026-12-07).
+func TestSecurityKeychainNeverPutsSecretsOnArgv(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no /bin/sh on this host")
+	}
+	dir := t.TempDir()
+	argvLog := filepath.Join(dir, "argv.log")
+	stdinLog := filepath.Join(dir, "stdin.log")
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$*\" >> " + argvLog + "\n" +
+		"cat >> " + stdinLog + "\n"
+	binDir := t.TempDir()
+	fakeBin := filepath.Join(binDir, "security")
+	if err := os.WriteFile(fakeBin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	const keychainPassword = "super-secret-keychain-pw"
+	const certPassword = "super-secret-cert-pw"
+	kc := securityKeychain{}
+	if err := kc.Create(filepath.Join(dir, "x.keychain-db"), keychainPassword); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	certPath := filepath.Join(dir, "cert.p12")
+	if err := os.WriteFile(certPath, []byte("cert bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := kc.Import(filepath.Join(dir, "x.keychain-db"), certPath, certPassword); err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+
+	argv, err := os.ReadFile(argvLog)
+	if err != nil {
+		t.Fatalf("reading the fake's argv log: %v", err)
+	}
+	if strings.Contains(string(argv), keychainPassword) || strings.Contains(string(argv), certPassword) {
+		t.Fatalf("a password reached security's own argv: %q", argv)
+	}
+	stdin, err := os.ReadFile(stdinLog)
+	if err != nil {
+		t.Fatalf("reading the fake's stdin log: %v", err)
+	}
+	if !strings.Contains(string(stdin), keychainPassword) {
+		t.Fatalf("the keychain password never reached security's stdin: %q", stdin)
+	}
+	if !strings.Contains(string(stdin), certPassword) {
+		t.Fatalf("the certificate password never reached security's stdin: %q", stdin)
+	}
+}

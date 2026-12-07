@@ -506,7 +506,11 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
   darwin Runtime included (item 6 above), so there is no path left that
   writes this material to a lease's pod-less host directory. Removed
   whole, the keychain's own deletion called rather than its directory
-  merely swept, the moment the lease ends.
+  merely swept, the moment the lease ends. Neither keychain password
+  ever reaches `security`'s own command line, which a co-resident
+  process on the mac lane's shared operator account could read via
+  `ps`: `security -i` takes each command, password included, on its
+  own stdin instead.
   `mesh mcp`'s work tools (a legacy, gateway-backed path, still live)
   have a fallback of their own: they call the platform's hosted
   `mesh_claim`, `mesh_progress`, `mesh_ask`, `mesh_finish` and
