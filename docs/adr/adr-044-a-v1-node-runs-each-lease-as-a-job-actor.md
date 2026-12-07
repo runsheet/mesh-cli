@@ -1585,3 +1585,71 @@ past when it began waiting, is granted once the clock reaches
 `BuildAging` even though the gate ask still waits — with `Logf` called
 naming the aging — and a second, newer `Build` ask waiting beside it
 that has not itself reached `BuildAging` stays refused.
+
+## Amendment, 2026-12-07: the node marks a lease's own Build and Gate asks, names the waiting lease, and `build_aging` is a setting
+
+Goal `a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node`,
+item 9. The two amendments above are the scheduler's half of the gate
+mechanic; this one is the node's: what actually sets `Ask.Build` and
+`Ask.Gate` on a lease's asks, what the refusal and `mesh node status`
+say about which lease a build is behind, and how `Scheduler.BuildAging`
+is set on a running node.
+
+1. **`buildKind`/`gateValidationKind`
+   (`internal/nodev1/capacity.go`).** Two package-level funcs, each
+   `path.Base(b.Kind)` against a literal kind name — `"build"` for the
+   first, `"validate"` or `"evaluate"` for the second — independent of
+   `Runtime.ValidationKinds`/`AssistantKinds`, so the scheduler's
+   starvation guard holds even on a node with no validation reserve
+   configured. (`gateValidationKind`, not `gateKind`: `hostgate.go`
+   already has an unrelated `gateKind(reason string)`, deduping the
+   host-pressure log by the reason's own prefix; the two share nothing
+   but a name.)
+
+2. **`reserveAsk` sets both flags, so every ask built from it carries
+   them alike (`internal/nodev1/valreserve.go`).** `reserveAsk` is the
+   one func both `leaseAsk` (a lease's own ask) and every lane ask
+   (`admit`, `holdLane`) already passed through for the validation
+   reserve; it now also sets `ask.Build, ask.Gate =
+   buildKind(b), gateValidationKind(b)` before anything else, so a
+   build's lease and every one of its lanes ask `Ask.Build` alike, a
+   validate's or evaluate's lease and lanes ask `Ask.Gate` alike, and
+   an unrelated kind (a plan, a goal review) asks neither. `adoptLanes`
+   (`internal/nodev1/admit.go`), which rebuilds a restarted lease's
+   lane asks directly rather than through `reserveAsk`, sets the same
+   two flags from the adopted lease's own `handoffState.Brief` by hand,
+   for the same reason: an adopted build's lanes must not cut ahead of
+   a gate validation either.
+
+3. **The refusal names the waiting lease (`internal/scheduler/buildgate.go`).**
+   `behindGateLocked`'s error was "behind gate validation" alone, with
+   no lease identified — useless beside more than one. It now reads
+   `s.waiters` (always updated under the same lock `Take` holds while
+   incrementing `gateWaiting`, so a `gateWaiting > 0` any caller
+   observes already has its waiter recorded) for the first `Gate` ask's
+   own `Owner`, and names it: "behind gate validation `<lease-id>`".
+   `node.log`'s refusal line (`holdCapacity`'s `%v` of the error) and
+   `mesh node status`'s Waiting section (`holding.go`'s `holdingLines`,
+   printing `w.Why` verbatim) both already carry the scheduler's error
+   text unchanged, so naming the lease at the scheduler level reaches
+   both with no further `nodev1` change. A waiting-but-not-yet-recorded
+   gate (there is none, given the lock discipline above) falls back to
+   the unnamed message rather than ever naming the wrong lease.
+
+4. **`build_aging` is a node setting
+   (`internal/nodev1/buildaging.go`).** `mesh node run --build-aging`
+   (default 20 minutes, `DefaultBuildAging`), overridden by node.yaml's
+   `v1.build_aging` (a `time.ParseDuration` string; `""`, `"0"` or
+   `"off"` for none) the way every other node.yaml-overridden flag in
+   `internal/nodev1` reads (`ReadAdmitOn`'s shape). `mesh node run`
+   reads it once at start into `Scheduler.BuildAging` and logs it when
+   it is not zero.
+
+`TestLeaseAskMarksBuildAndGateKinds`
+(`internal/nodev1/capacity_test.go`) checks `leaseAsk` and a lease's
+lane asks (through `admit`) together, for a build, a validate, an
+evaluate and a plan brief: `Ask.Build`/`Ask.Gate` land the same way on
+both, and an unrelated kind gets neither.
+`TestANewBuildIsRefusedBehindAWaitingGateValidation` now also asserts
+the refusal names the waiting `Gate` ask's own `Owner`
+("behind gate validation gate"), not just the unnamed substring.

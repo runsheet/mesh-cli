@@ -27,10 +27,32 @@ import "fmt"
 // behindGateLocked is fitRestLocked's refusal for a Build ask while a
 // Gate ask waits in Take for room; nil when ask may proceed. agedBuild
 // is whether this particular Build ask has itself waited in Take past
-// Scheduler.BuildAging, which lets it through regardless.
+// Scheduler.BuildAging, which lets it through regardless. The refusal
+// names the waiting gate validation's own lease id (goal
+// a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-9), so
+// node.log and the node's holding report (Waiting) say which validation
+// a refused build is behind, not just that one waits.
 func (s *Scheduler) behindGateLocked(ask Ask, agedBuild bool) error {
 	if ask.Build && s.gateWaiting > 0 && !agedBuild {
+		if owner := s.gateWaiterOwnerLocked(); owner != "" {
+			return fmt.Errorf("%w: behind gate validation %s (a gate validation waits for room)", ErrNoRoom, owner)
+		}
 		return fmt.Errorf("%w: behind gate validation (a gate validation waits for room)", ErrNoRoom)
 	}
 	return nil
+}
+
+// gateWaiterOwnerLocked is the Owner of a Gate ask currently waiting in
+// Take for room, "" when none is registered yet (gateWaiting counts a
+// Gate ask waiting from the moment Take is entered, a moment ahead of
+// its own waiter record in s.waiters — both change under the same lock,
+// so by the time another ask observes gateWaiting > 0 the gate's own
+// waiter is always already there).
+func (s *Scheduler) gateWaiterOwnerLocked() string {
+	for _, w := range s.waiters {
+		if w.ask.Gate {
+			return w.ask.Owner
+		}
+	}
+	return ""
 }

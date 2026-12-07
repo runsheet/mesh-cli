@@ -117,8 +117,13 @@ func validateFor(b *meshapi.Brief) (repo string, person bool) {
 
 // reserveAsk is ask drawing the validation reserve first when b is one
 // of its kinds, a person's pull request validation its person share
-// first; ask as it is otherwise.
+// first; ask as it is otherwise. Every ask it answers — the lease's own
+// (leaseAsk) and every lane ask built for it (holdLane, admit) — carries
+// Ask.Build or Ask.Gate when b is one of those kinds (goal
+// a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-9), so
+// a lease's lane asks are marked exactly as its own is.
 func (r *Runtime) reserveAsk(b *meshapi.Brief, ask scheduler.Ask) scheduler.Ask {
+	ask.Build, ask.Gate = buildKind(b), gateValidationKind(b)
 	if !r.validationReserved(b) {
 		return ask
 	}

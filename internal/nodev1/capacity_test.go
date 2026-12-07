@@ -219,3 +219,40 @@ func TestANodeTakesNothingWhileATrimIsPending(t *testing.T) {
 		t.Fatalf("finishes %+v", calls)
 	}
 }
+
+// Goal a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node,
+// acceptance check 1: a build's lease carries scheduler.Ask.Build, a
+// validate's or an evaluate's carries Ask.Gate, an unrelated kind
+// neither — and a lease's lane asks (admit) carry the same flags as
+// its own, so the scheduler's gate-ahead-of-builds refusal
+// (buildgate.go) sees every ask the lease makes marked alike.
+func TestLeaseAskMarksBuildAndGateKinds(t *testing.T) {
+	rt := testRuntime(t)
+	rt.Scheduler = scheduler.New(scheduler.Capacity{CPUs: 64, MemGB: 200, Slots: 10})
+
+	for _, tc := range []struct {
+		kind      string
+		wantBuild bool
+		wantGate  bool
+	}{
+		{"runsheet/build", true, false},
+		{"runsheet/validate", false, true},
+		{"runsheet/evaluate", false, true},
+		{"runsheet/plan", false, false},
+	} {
+		b := &meshapi.Brief{LeaseID: tc.kind, Kind: tc.kind, Resources: meshapi.Resources{CPUs: 1, MemGB: 2}}
+		ask := rt.leaseAsk(b, leaseOf(tc.kind))
+		if ask.Build != tc.wantBuild || ask.Gate != tc.wantGate {
+			t.Fatalf("%s: leaseAsk Build=%v Gate=%v, want Build=%v Gate=%v", tc.kind, ask.Build, ask.Gate, tc.wantBuild, tc.wantGate)
+		}
+
+		sizes := lanesOf("lane", 1, 1, "1g")
+		lanes, err := rt.admit(context.Background(), b, sizes, meshapi.Resources{})
+		if err != nil {
+			t.Fatalf("%s: admit: %v", tc.kind, err)
+		}
+		if len(lanes) != 1 || lanes[0].ask.Build != tc.wantBuild || lanes[0].ask.Gate != tc.wantGate {
+			t.Fatalf("%s: lane ask %+v, want Build=%v Gate=%v (same as the lease's own)", tc.kind, lanes[0].ask, tc.wantBuild, tc.wantGate)
+		}
+	}
+}

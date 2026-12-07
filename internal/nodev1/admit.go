@@ -277,7 +277,12 @@ func (r *Runtime) adoptLanes(ctx context.Context, a *actor.Actor, id string, st 
 	if r.Scheduler != nil {
 		asks := make([]scheduler.Ask, 0, len(st.Lanes.Pods))
 		for _, l := range st.Lanes.Pods {
-			asks = append(asks, scheduler.Ask{Owner: id + "/lane-" + l.Name, CPUs: l.CPUs, MemGB: l.MemGB, Cache: scheduler.CacheShared, TTL: 3 * laneRenewEvery})
+			asks = append(asks, scheduler.Ask{Owner: id + "/lane-" + l.Name, CPUs: l.CPUs, MemGB: l.MemGB, Cache: scheduler.CacheShared, TTL: 3 * laneRenewEvery,
+				// the same Build/Gate as the lease's own ask (reserveAsk),
+				// so an adopted build's lanes never cut ahead of a gate
+				// validation already waiting for room either (goal
+				// a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-9)
+				Build: buildKind(st.Brief), Gate: gateValidationKind(st.Brief)})
 		}
 		wctx, cancel := context.WithTimeout(ctx, roomWait)
 		var err error

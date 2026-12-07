@@ -59,6 +59,33 @@ func (r *Runtime) assistantKind(b *meshapi.Brief) bool {
 	return slices.ContainsFunc(r.AssistantKinds, func(a string) bool { return path.Base(a) == k })
 }
 
+// buildKind is whether b is an automated build (goal
+// a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-9):
+// its lease's own ask, and every lane ask built for it (reserveAsk,
+// adoptLanes), carries scheduler.Ask.Build, so the scheduler never
+// grants it ahead of a gate validation already waiting for room
+// (buildgate.go) however little room it asks for.
+func buildKind(b *meshapi.Brief) bool {
+	return b != nil && path.Base(b.Kind) == "build"
+}
+
+// gateValidationKind is whether b is a gate validation: a check that
+// must run before any further build changes the subject it gates again
+// (same goal, and goal
+// a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-3) —
+// validate and evaluate, named here whether or not the node's own
+// validation reserve (Runtime.ValidationKinds) is configured for them,
+// so Ask.Gate's scheduler-level refusal of a new build holds even on a
+// node with no reserve set up. Named gateValidationKind, not gateKind,
+// to not collide with hostgate.go's unrelated gateKind(reason string).
+func gateValidationKind(b *meshapi.Brief) bool {
+	if b == nil {
+		return false
+	}
+	k := path.Base(b.Kind)
+	return k == "validate" || k == "evaluate"
+}
+
 // leaseAsk is askOf for the node: an assistant kind's lease asks for the
 // reserve (scheduler.Ask.Reserved), takes no job slot — the reserve is
 // beside the slots — and does not hold the build cache, so neither a

@@ -62,8 +62,12 @@ func TestANewBuildIsRefusedBehindAWaitingGateValidation(t *testing.T) {
 
 	if _, err := s.TryTake(Ask{Owner: "build-4", Build: true, CPUs: 1}); err == nil {
 		t.Fatal("a new build was granted while a gate validation waits for room")
-	} else if !errors.Is(err, ErrNoRoom) || !strings.Contains(err.Error(), "behind gate validation") {
-		t.Fatalf("TryTake(build-4) = %v, want ErrNoRoom naming \"behind gate validation\"", err)
+	} else if !errors.Is(err, ErrNoRoom) || !strings.Contains(err.Error(), "behind gate validation gate") {
+		// "gate" is the waiting Gate ask's own Owner (goal
+		// a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-9):
+		// the refusal names which lease a refused build is behind, not
+		// just that one waits.
+		t.Fatalf("TryTake(build-4) = %v, want ErrNoRoom naming \"behind gate validation gate\"", err)
 	}
 
 	builds[2].Release()

@@ -64,6 +64,10 @@ var (
 	nodeRunValidationPersonCPUs  float64
 	nodeRunValidationPersonMemGB float64
 	nodeRunValidationKinds       []string
+	// how long a Build ask waits behind a waiting gate validation before
+	// the scheduler grants it anyway (goal
+	// a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-8)
+	nodeRunBuildAging time.Duration
 	// what a lease's own hold is admitted on (goal
 	// a-job-is-sized-by-request-and-limit): declared or requests
 	nodeRunAdmitOn             string
@@ -245,6 +249,14 @@ runs, and finish or hand back.`,
 					scheduler.Capacity{CPUs: vr.PersonCPUs, MemGB: vr.PersonMemGB})
 				r, p := rt.Scheduler.ReserveOf(nodev1.ValidationReserveName), rt.Scheduler.PersonShareOf(nodev1.ValidationReserveName)
 				logger.Printf("nodev1: reserve: %g cpus, %g GB kept for %s alone, %g cpus, %g GB of it for people's pull requests", r.CPUs, r.MemGB, strings.Join(vr.Kinds, ", "), p.CPUs, p.MemGB)
+			}
+			aging, err := nodev1.ReadBuildAging(capPath, nodeRunBuildAging)
+			if err != nil {
+				return err
+			}
+			rt.Scheduler.BuildAging = aging
+			if aging > 0 {
+				logger.Printf("nodev1: build_aging: %s: a Build ask waits behind a waiting gate validation for at most this long before the scheduler grants it anyway", aging)
 			}
 		}
 		rt.MacLane = nodeRunMacLane
@@ -660,6 +672,7 @@ func init() {
 	f.Float64Var(&nodeRunValidationPersonCPUs, "validation-person-cpus", 0, "of the validation reserve, CPUs only people's pull request validations (validate_for=<repo>:person) may use; node.yaml's v1.validation_reserve.person_cpus wins")
 	f.Float64Var(&nodeRunValidationPersonMemGB, "validation-person-mem-gb", 0, "of the validation reserve, memory in GB only people's pull request validations may use; node.yaml's v1.validation_reserve.person_mem_gb wins")
 	f.StringSliceVar(&nodeRunValidationKinds, "validation-kinds", []string{"validate", "evaluate"}, "the kinds the validation reserve is kept for (short names); node.yaml's v1.validation_reserve.kinds wins")
+	f.DurationVar(&nodeRunBuildAging, "build-aging", nodev1.DefaultBuildAging, "with --actors-scheduler, how long a Build ask (an automated build's lease, and its lanes) waits behind a gate validation (a validate or evaluate lease) already waiting for room before the scheduler grants it anyway, so a gate backlog that never clears cannot starve every build behind it forever; 0 never ages a build past a gate; node.yaml's v1.build_aging wins")
 	f.StringSliceVar(&nodeRunAssistantKinds, "assistant-kinds", []string{"goal-chat", "assistant"}, "the kinds the assistant reserve is kept for (short names); none keeps no reserve; a dispatcher's lease always uses it; node.yaml's v1.assistant_reserve.kinds wins")
 	f.IntVar(&nodeRunDispatcherCap, "dispatcher-cap", nodev1.DefaultDispatcherCap, "the most sub-agents one assistant dispatcher lease runs at once; its kind's own cap is held to it, and asks past it wait in the dispatcher's queue; node.yaml's v1.dispatcher_cap wins")
 	f.BoolVar(&nodeRunActors, "actors", false, "run each lease as a job actor (ADR-044): it owns the lease's directory, room, grant and proxy, writes actor.json before each state change, releases everything however the lease ends, and hands back pod_killed a session killed from outside; a restarted node releases the actors it left")
