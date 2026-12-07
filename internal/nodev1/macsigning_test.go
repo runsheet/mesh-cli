@@ -25,6 +25,7 @@ import (
 // directory was swept.
 type fakeMacKeychain struct {
 	mu      sync.Mutex
+	created []string
 	deleted []string
 }
 
@@ -32,6 +33,9 @@ func (f *fakeMacKeychain) Create(path, password string) error {
 	if password == "" {
 		return errors.New("fake keychain: create with no password")
 	}
+	f.mu.Lock()
+	f.created = append(f.created, path)
+	f.mu.Unlock()
 	return os.WriteFile(path, []byte("keychain "+password+"\n"), 0o600)
 }
 
@@ -177,6 +181,58 @@ func TestMacSigningFetchesAndRemovesCredentials(t *testing.T) {
 			})
 		}
 	})
+}
+
+// `security -i` reads one command per line (runSecurityInteractive):
+// a certificate or keychain password carrying a newline, carriage
+// return or NUL byte would end its own create-keychain/import line
+// early and let the rest of the value be read as a further, fully
+// privileged `security` command in the same session — on the mac
+// lane's shared, per-tenant-unisolated operator account. A password
+// shaped this way is refused before anything is written and before the
+// keychain is ever touched, the same way a Latchkey refusal is (ADR-046
+// amendment 2026-12-07).
+func TestMacSigningRefusesControlCharactersInPasswords(t *testing.T) {
+	cert := []byte("fake p12 certificate bytes")
+	profile := []byte("fake mobileprovision bytes")
+
+	for _, tc := range []struct {
+		name             string
+		certPassword     string
+		keychainPassword string
+		wantRef          string
+	}{
+		{"a newline in the certificate password", "secret\nunlock-keychain -p x /other/keychain-db", "keychain-secret-0001", MacSigningCertificatePasswordRef},
+		{"a carriage return in the keychain password", "cert-secret-0001", "secret\rdefault-keychain -s /other/keychain-db", MacSigningKeychainPasswordRef},
+		{"a NUL byte in the certificate password", "secret\x00unlock-keychain", "keychain-secret-0001", MacSigningCertificatePasswordRef},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := finishingSession("claude-haiku-4-5")
+			g := newRig(t, sess)
+			g.rt.MacLane = true
+			fake := &fakeMacKeychain{}
+			g.rt.MacKeychain = fake
+			carryMacSigning(g.latchkey, cert, profile, tc.certPassword, tc.keychainPassword)
+
+			job := g.offer(t, macSigningBrief)
+			if err := run(t, g, context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			hb := onlyHandBack(t, g, job)
+			if hb.Cause != meshapi.CauseProduct {
+				t.Fatalf("handed back %q (%s), want %q", hb.Cause, hb.Reason, meshapi.CauseProduct)
+			}
+			if !strings.Contains(hb.Reason, tc.wantRef) {
+				t.Fatalf("the reason %q does not name the refused ref", hb.Reason)
+			}
+			if len(sess.specs) != 0 {
+				t.Fatalf("the session ran %d time(s) before its password was validated", len(sess.specs))
+			}
+			if len(fake.created) != 0 {
+				t.Fatalf("the keychain was created before its password was validated: %v", fake.created)
+			}
+		})
+	}
 }
 
 // A mobile_build lease's signing material is one of its own pod's

@@ -680,6 +680,20 @@ there is no request for the relay to inject them into.
    delete-keychain`) is called, not merely its directory swept, the
    moment the lease ends, the same `keep` cleanup-registration every
    other per-lease resource uses (`internal/nodev1/lease.go`).
+5. **No control characters in a password, either.** `security -i` is
+   itself line-oriented — `runSecurityInteractive` writes one command
+   per line on that stdin — so a password carrying a newline, carriage
+   return or NUL byte is not a quoting problem `securityQuote`'s own
+   escaping (of `"` and `\` alone) can close: it is a protocol one. Such
+   a value would end its create-keychain or import line early and let
+   the rest be read as a further, fully privileged `security` command
+   in the same session, on the mac lane's shared, per-tenant-unisolated
+   operator account. Both passwords are tenant-supplied (the job's own
+   Latchkey configuration, not anything Mesh or Latchkey itself
+   produces), so `fetchMacSigning` refuses one shaped this way with
+   `macSigningPasswordClean`, before writing anything or ever calling
+   the keychain: `credentialError` `product`, naming the refused ref,
+   the same cause a malformed carried credential gets.
 
 `TestMacSigningFetchesAndRemovesCredentials` (`internal/nodev1`) runs a
 mobile_build lease against a fake Latchkey serving all four refs, and a
@@ -689,3 +703,7 @@ pod directly, on either lane, and inspects its `Mounts`.
 `TestSecurityKeychainNeverPutsSecretsOnArgv` stands a fake `security`
 in for the real binary and checks both passwords land only on its
 stdin, never its argv.
+`TestMacSigningRefusesControlCharactersInPasswords` carries a
+certificate or keychain password with an embedded newline, carriage
+return or NUL byte and checks the lease is handed back `product`,
+naming the refused ref, before the keychain is ever created.

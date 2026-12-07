@@ -169,6 +169,25 @@ func securityQuote(s string) string {
 	return b.String()
 }
 
+// macSigningPasswordClean refuses ref's password when it carries a
+// newline, carriage return or NUL byte: `security -i` reads one
+// command per line (runSecurityInteractive), and securityQuote's
+// quoting only escapes `"` and `\`, so an embedded newline is not a
+// quoting problem but a protocol one — it ends the line early and
+// lets whatever follows be read as a further, fully-privileged
+// `security` command in the same session, on the mac lane's shared,
+// per-tenant-unisolated operator account. Since this value is
+// tenant-supplied (the job's own Latchkey configuration, not anything
+// Mesh or Latchkey itself produced), a value shaped this way is the
+// product's to fix, not the infrastructure's: refused credentialError
+// product, before anything is written, naming ref.
+func macSigningPasswordClean(ref, password string) error {
+	if !strings.ContainsAny(password, "\r\n\x00") {
+		return nil
+	}
+	return &credentialError{err: fmt.Errorf("the credential %s the job's access names carries a newline, carriage return or NUL byte, which security -i's line-oriented stdin protocol cannot accept", ref), product: true}
+}
+
 func (securityKeychain) Create(path, password string) error {
 	line := fmt.Sprintf("create-keychain -p %s %s", securityQuote(password), securityQuote(path))
 	if err := runSecurityInteractive(line); err != nil {
@@ -204,11 +223,12 @@ func macSigningDir(leaseDir string) string { return filepath.Join(leaseDir, "mac
 
 // fetchMacSigning asks Latchkey for every ref macSigningNeeded found
 // and writes its material under leaseDir, registering its removal with
-// keep. A ref Latchkey will not give returns before anything is
-// written: injectFailed's credential_timeout or product (causes.go),
-// mirroring inject.go's carried credentials (ADR-046's TestInject*
-// cases). Nothing, including the keychain, outlives the lease: keep's
-// release removes it all.
+// keep. A ref Latchkey will not give, or whose certificate or keychain
+// password macSigningPasswordClean refuses, returns before anything is
+// written: injectFailed's credential_timeout or product, or
+// macSigningPasswordClean's product (causes.go), mirroring inject.go's
+// carried credentials (ADR-046's TestInject* cases). Nothing, including
+// the keychain, outlives the lease: keep's release removes it all.
 func (r *Runtime) fetchMacSigning(ctx context.Context, b *meshapi.Brief, tokens *sessionTokens, leaseDir string, keep func(string, func() error)) error {
 	if !macSigningNeeded(b) {
 		return nil
@@ -231,6 +251,12 @@ func (r *Runtime) fetchMacSigning(ctx context.Context, b *meshapi.Brief, tokens 
 	}
 	certPassword := creds[MacSigningCertificatePasswordRef].Fields["password"]
 	keychainPassword := creds[MacSigningKeychainPasswordRef].Fields["password"]
+	if err := macSigningPasswordClean(MacSigningCertificatePasswordRef, certPassword); err != nil {
+		return err
+	}
+	if err := macSigningPasswordClean(MacSigningKeychainPasswordRef, keychainPassword); err != nil {
+		return err
+	}
 
 	dir := macSigningDir(leaseDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {

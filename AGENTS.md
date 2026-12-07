@@ -510,7 +510,13 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
   ever reaches `security`'s own command line, which a co-resident
   process on the mac lane's shared operator account could read via
   `ps`: `security -i` takes each command, password included, on its
-  own stdin instead.
+  own stdin instead. That stdin protocol is itself line-oriented, one
+  command a line, so a tenant-supplied password carrying a newline,
+  carriage return or NUL byte is refused before anything is written or
+  the keychain is ever touched (`macSigningPasswordClean`,
+  `credentialError` `product`) rather than fed to `security`, where it
+  would end its line early and let the rest be read as a further
+  command in the same privileged session.
   `mesh mcp`'s work tools (a legacy, gateway-backed path, still live)
   have a fallback of their own: they call the platform's hosted
   `mesh_claim`, `mesh_progress`, `mesh_ask`, `mesh_finish` and
