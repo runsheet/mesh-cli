@@ -282,11 +282,18 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 	// a relay sidecar holds the lease's session key and token whatever the
 	// brief names (relaypod.go); a transcript's chunks go on its token
 	// (stoprules.go)
-	if (b.Transcript != nil && b.Transcript.UploadURL != "") || len(b.Servers) > 0 || b.Git != nil || len(apiRules(b)) > 0 || b.CredentialRef != "" || b.Registry != nil || sl.hasConnections() || r.sidecarMode() || signsRegistries(b) {
+	if (b.Transcript != nil && b.Transcript.UploadURL != "") || len(b.Servers) > 0 || b.Git != nil || len(apiRules(b)) > 0 || b.CredentialRef != "" || b.Registry != nil || sl.hasConnections() || r.sidecarMode() || signsRegistries(b) || macSigningNeeded(b) {
 		var err error
 		if tokens, err = openSession(ctx, r.API, b.LeaseID, r.LatchkeyHTTP); err != nil {
 			return outcome{err: credentialFailed(err), cause: context.Cause(ctx)}
 		}
+	}
+	// the macOS lane's own signing material (macsigning.go): asked of
+	// Latchkey, and written under the lease's own directory, before any
+	// checkout — a ref Latchkey will not give hands the lease back here,
+	// before anything else is minted
+	if err := r.fetchMacSigning(ctx, b, tokens, dir, keep); err != nil {
+		return outcome{err: err, cause: context.Cause(ctx)}
 	}
 	// the job's model account, when Mesh picked one: read now, so a lease
 	// whose account Latchkey refuses is handed back before any checkout

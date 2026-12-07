@@ -131,6 +131,11 @@ type Runtime struct {
 	// ReadMacLaneTrustedKinds), or DefaultMacLaneTrustedKinds with none
 	// configured.
 	MacLaneTrustedKinds []string
+	// MacKeychain makes and tears down a lease's own temporary keychain
+	// for its signing certificate (macsigning.go, goal
+	// a-mac-node-builds-ios-and-android-apps item 3); a securityKeychain,
+	// shelling out to a Mac's own `security`, with none set.
+	MacKeychain macKeychain
 	// LatchkeyHTTP reaches Latchkey for a lease's session tokens and git
 	// tokens; a plain client when nil.
 	LatchkeyHTTP *http.Client
