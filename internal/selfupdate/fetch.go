@@ -46,19 +46,20 @@ type GitHub struct {
 	LatestURL string
 }
 
-// Asset downloads <base><version>/<name>, following GitHub's redirect to
-// its object store.
-func (g GitHub) Asset(ctx context.Context, version, name string) ([]byte, error) {
-	base := g.BaseURL
-	if base == "" {
-		base = ReleaseBaseURL
-	}
+// errAssetNotFound is httpAsset's own signal that the server answered 404;
+// each Source turns it into its own ErrMissingAsset reason, naming its own
+// channel.
+var errAssetNotFound = errors.New("asset not found")
+
+// httpAsset downloads <base><version>/<name> with client (http.DefaultClient
+// when nil), bounded by maxAssetSize. A 404 is errAssetNotFound; the caller
+// wraps it into its own ErrMissingAsset reason.
+func httpAsset(ctx context.Context, client *http.Client, base, version, name string) ([]byte, error) {
 	u := base + url.PathEscape(version) + "/" + url.PathEscape(name)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
-	client := g.Client
 	if client == nil {
 		client = http.DefaultClient
 	}
@@ -69,7 +70,7 @@ func (g GitHub) Asset(ctx context.Context, version, name string) ([]byte, error)
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		return nil, refuse(ErrMissingAsset, nil, "release %s has no %s on runsheet/mesh (404: not published there, or not a signed release)", version, name)
+		return nil, errAssetNotFound
 	case resp.StatusCode != http.StatusOK:
 		return nil, fmt.Errorf("download %s: %s", name, resp.Status)
 	}
@@ -81,6 +82,20 @@ func (g GitHub) Asset(ctx context.Context, version, name string) ([]byte, error)
 		return nil, fmt.Errorf("download %s: larger than %d bytes", name, maxAssetSize)
 	}
 	return body, nil
+}
+
+// Asset downloads <base><version>/<name>, following GitHub's redirect to
+// its object store.
+func (g GitHub) Asset(ctx context.Context, version, name string) ([]byte, error) {
+	base := g.BaseURL
+	if base == "" {
+		base = ReleaseBaseURL
+	}
+	body, err := httpAsset(ctx, g.Client, base, version, name)
+	if errors.Is(err, errAssetNotFound) {
+		return nil, refuse(ErrMissingAsset, nil, "release %s has no %s on runsheet/mesh (404: not published there, or not a signed release)", version, name)
+	}
+	return body, err
 }
 
 // Release is one version's binary for this OS/arch and the signed sums
@@ -115,45 +130,4 @@ func Fetch(ctx context.Context, src Source, version, goos, goarch string) (*Rele
 		*a.dst = b
 	}
 	return rel, nil
-}
-
-// RunsheetReleaseBaseURL is runsheet's release store for mesh-cli (runsheet
-// ADR 082): where a release shipped through runsheet is published, read
-// with no token (the bytes are vouched for by SHA256SUMS and Sigstore).
-const RunsheetReleaseBaseURL = "https://api.runsheet.dev/releases/mesh/"
-
-// Channel is where a node finds a release: runsheet's release store first,
-// then the GitHub mirror for a tag released there before the cut-over (ADR
-// 002 amendment 2026-11-15). Latest still reads the mirror's latest
-// release until runsheet's channel answers it.
-type Channel struct {
-	// Runsheet reads runsheet's store; its BaseURL is RunsheetReleaseBaseURL
-	// when empty.
-	Runsheet GitHub
-	// GitHub reads the mirror.
-	GitHub GitHub
-}
-
-// DefaultChannel is the channel production reads.
-func DefaultChannel() Channel {
-	return Channel{Runsheet: GitHub{BaseURL: RunsheetReleaseBaseURL}}
-}
-
-// Asset is name of version from runsheet's store, or the mirror's when the
-// store does not hold it.
-func (c Channel) Asset(ctx context.Context, version, name string) ([]byte, error) {
-	rs := c.Runsheet
-	if rs.BaseURL == "" {
-		rs.BaseURL = RunsheetReleaseBaseURL
-	}
-	b, err := rs.Asset(ctx, version, name)
-	if err == nil || !errors.Is(err, ErrMissingAsset) {
-		return b, err
-	}
-	return c.GitHub.Asset(ctx, version, name)
-}
-
-// Latest is the mirror's latest release.
-func (c Channel) Latest(ctx context.Context) (string, error) {
-	return c.GitHub.Latest(ctx)
 }

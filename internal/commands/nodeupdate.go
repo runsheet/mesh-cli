@@ -65,8 +65,9 @@ and the new process adopts them — use ` + "`mesh node upgrade`" + `.
 --verify-only downloads and verifies into a temporary directory and swaps
 nothing.
 
---from-dir reads the release's files from a directory instead of GitHub
-(the binary for this OS/arch, SHA256SUMS, SHA256SUMS.sigstore.json) and
+--from-dir reads the release's files from a directory instead of
+runsheet's release channel (the binary for this OS/arch, SHA256SUMS,
+SHA256SUMS.sigstore.json) and
 verifies them the same way, against the version's release identity: for
 checking a downloaded release, or showing that an edited one is refused.`,
 	Args:         cobra.MaximumNArgs(1),
@@ -133,10 +134,10 @@ func defaultNodeUpdate(out io.Writer) (*nodeUpdate, error) {
 	if err != nil {
 		return nil, err
 	}
-	gh := selfupdate.DefaultChannel()
+	rs := selfupdate.Runsheet{}
 	return &nodeUpdate{
-		Updater: &node.ReleaseUpdater{Source: gh, State: state, Exe: exe},
-		Latest:  gh.Latest,
+		Updater: &node.ReleaseUpdater{Source: rs, State: state, Exe: exe},
+		Latest:  rs.Latest,
 		Running: version.Resolved(),
 		Run:     run,
 		V1Run:   v1Run,
@@ -307,6 +308,6 @@ func drainIfRunning(state node.RunState, out io.Writer) (bool, error) {
 
 func init() {
 	nodeUpdateCmd.Flags().BoolVar(&nodeUpdateVerifyOnly, "verify-only", false, "download and verify into a temporary directory; swap nothing")
-	nodeUpdateCmd.Flags().StringVar(&nodeUpdateFromDir, "from-dir", "", "read the release's files from this directory instead of GitHub; verified the same way")
+	nodeUpdateCmd.Flags().StringVar(&nodeUpdateFromDir, "from-dir", "", "read the release's files from this directory instead of runsheet's release channel; verified the same way")
 	nodeCmd.AddCommand(nodeUpdateCmd)
 }

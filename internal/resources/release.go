@@ -7,8 +7,8 @@ import (
 	"projectmesh.io/mesh-cli/internal/selfupdate"
 )
 
-// Releases are where a release's version and assets come from:
-// selfupdate.GitHub, the public mirror's releases.
+// Releases are where a release's version and assets come from: production
+// reads selfupdate.Runsheet, runsheet's own release channel.
 type Releases interface {
 	selfupdate.Source
 	Latest(ctx context.Context) (string, error)
