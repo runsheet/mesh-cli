@@ -1546,3 +1546,42 @@ gate needs free, a new 1-cpu `Build` ask is still refused naming
 enough once a gate is waiting. Releasing the remaining two builds frees
 the gate's own 16 cpus; its `Take` is granted, and a `Build` ask tried
 only after is admitted again.
+
+## Amendment, 2026-12-07: a build aged past the gate backlog is admitted anyway
+
+Goal `a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node`,
+item 8. The amendment above refuses a `Build` ask however little room
+it asks for, and only lets one through once no `Gate` ask is left
+waiting at all — so a gate validation that waits on room that is slow
+to free (or never frees) starves every `Build` ask behind it
+indefinitely, not just the first one. `Scheduler.BuildAging`
+(`scheduler.go`) bounds that: it is how long a `Build` ask waits in its
+own `Take` call behind a gate validation's wait before it is granted
+anyway, zero (the default) never aging a build past the gate, so a node
+that never sets it runs exactly as the amendment above describes.
+
+`Take` tracks each waiter's own `since` (when it itself started
+waiting); on every loop of `Take`, a `Build` ask is `agedBuild` once
+`BuildAging > 0` and the scheduler's clock has reached or passed
+`since + BuildAging`, and `behindGateLocked` (`buildgate.go`) lets an
+`agedBuild` ask through even while `Scheduler.gateWaiting` is still
+above zero. The moment it is granted this way, `Logf` is called naming
+the ask's owner and `BuildAging` — the one visible sign that a build
+went ahead of a gate still waiting. Aging is per ask, not global: a
+second, newer `Build` ask waiting beside the aged one is still refused
+behind the gate until it has itself waited `BuildAging` in its own
+`Take` call. This makes the amendment above's absolute claims
+("however little room it asks for", "refused only as long as some Gate
+ask is still waiting") hold only while `BuildAging` is zero or unset;
+with `BuildAging > 0` a build old enough is granted regardless.
+
+`TestABuildAgedPastAGateBacklogIsAdmittedAnyway`
+(`internal/scheduler/buildgate_test.go`) sets `BuildAging` to 20
+minutes on a fake clock, fills the node's general room with `Build`
+leases, starts a `Gate` ask waiting for more room than is free, then
+starts a further `Build` ask waiting in `Take`: it stays refused
+"behind gate validation" while the fake clock is short of `BuildAging`
+past when it began waiting, is granted once the clock reaches
+`BuildAging` even though the gate ask still waits — with `Logf` called
+naming the aging — and a second, newer `Build` ask waiting beside it
+that has not itself reached `BuildAging` stays refused.
