@@ -146,6 +146,12 @@ func (r *Runtime) nodeTools(b *meshapi.Brief, grant *gitrelay.Grant, workspace s
 			}
 			tool := requestTimeTool(tb, time.Duration(b.Harness.Budget.Minutes)*time.Minute)
 			out = append(out, r.recordRequestTime(b, ladderModel(ladder, b), tool))
+		case ReportRunTool:
+			if r.API == nil {
+				r.logf("nodev1: lease %s: the kind names node tool %q, but this node has no Mesh API client", b.LeaseID, name)
+				continue
+			}
+			out = append(out, reportRunTool(r.API, b.LeaseID))
 		default:
 			// result, hand_back and progress are endTools' (endtools.go)
 			if isEndTool(name) {

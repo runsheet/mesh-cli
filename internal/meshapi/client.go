@@ -340,6 +340,20 @@ func (c *Client) Usage(ctx context.Context, leaseID string, req UsageRequest) er
 	return err
 }
 
+// ReportRun opens or closes one in-process run of the lease's run
+// tree: POST /v1/leases/{id}/runs (mesh-specs TRD "Run").
+func (c *Client) ReportRun(ctx context.Context, leaseID string, req ReportRunRequest) error {
+	_, _, err := c.do(ctx, http.MethodPost, leasePath(leaseID, "runs"), req, nil)
+	return err
+}
+
+// RecordRunCall folds one model call the lease's relay metered onto
+// its run: POST /v1/leases/{id}/runs/calls (mesh-specs TRD "Run").
+func (c *Client) RecordRunCall(ctx context.Context, leaseID string, req RunCallRequest) error {
+	_, _, err := c.do(ctx, http.MethodPost, leasePath(leaseID, "runs/calls"), req, nil)
+	return err
+}
+
 // Finish ends the job with the product's result: POST
 // /v1/leases/{id}/finish.
 func (c *Client) Finish(ctx context.Context, leaseID string, req FinishRequest) (*JobState, error) {

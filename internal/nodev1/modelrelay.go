@@ -156,6 +156,12 @@ type sessionAccount struct {
 	// first time model() asks for it, on an empty price table, so a
 	// test naming its own sessionAccount{} can set it first instead.
 	meter *Meter
+	// report, set, hears every call meter records: the relay's own
+	// forward of each to Mesh as its own RecordRunCall (mesh-specs TRD
+	// "Run", internal/nodev1's reportRunCall). nil forwards nothing, as
+	// a lease with no Mesh API client, or a test naming its own
+	// sessionAccount{}, leaves it.
+	report func(MeterRecord)
 }
 
 // meterFor is a's own Meter: a.meter when it is already set (a test's
@@ -464,7 +470,7 @@ func (a *sessionAccount) model(ups map[string]string, logf func(string, ...any),
 		// an account base_url's host is dialled only on addresses
 		// checked at the dial (pinnedDial); meteringTransport reads the
 		// call's usage from the answer it carries, as it streams past
-		Transport: &meteringTransport{next: a.transport(), provider: a.auth.provider, meter: a.meterFor()},
+		Transport: &meteringTransport{next: a.transport(), provider: a.auth.provider, meter: a.meterFor(), report: a.report},
 		// the lease's injected values are canaries in every model
 		// request (canary.go)
 		Inspect: a.inspect,
@@ -598,6 +604,9 @@ type meteringTransport struct {
 	next     http.RoundTripper
 	provider string
 	meter    *Meter
+	// report, set, is forwarded onto each call's own meteredBody, which
+	// calls it once the call is metered (sessionAccount.report).
+	report func(MeterRecord)
 }
 
 // RoundTrip sends req unchanged and, when it carries a run_id, tees the
@@ -625,6 +634,7 @@ func (t *meteringTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		provider:     t.provider,
 		contentType:  resp.Header.Get("Content-Type"),
 		requestModel: reqModel,
+		report:       t.report,
 	}
 	return resp, nil
 }
@@ -641,6 +651,9 @@ type meteredBody struct {
 	provider     string
 	contentType  string
 	requestModel string
+	// report, set, hears the record finish makes, after meter does
+	// (meteringTransport.report).
+	report func(MeterRecord)
 
 	mu   sync.Mutex
 	buf  bytes.Buffer
@@ -686,7 +699,10 @@ func (b *meteredBody) finish() {
 	if model == "" {
 		return
 	}
-	b.meter.record(b.runID, b.provider, model, usage)
+	rec := b.meter.record(b.runID, b.provider, model, usage)
+	if b.report != nil {
+		b.report(rec)
+	}
 }
 
 // requestModelOf is the model a session's own request named: Google's

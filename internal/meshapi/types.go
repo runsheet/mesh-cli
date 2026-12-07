@@ -1159,3 +1159,52 @@ func MeshCause(cause string) string {
 	}
 	return cause
 }
+
+// Run shapes (mesh-specs TRD "Run", adr-022-a-job-runs-a-tree-of-agents
+// §3): what started the run.
+const (
+	RunShapeInProcess        = "in_process"
+	RunShapeIsolatedSubagent = "isolated_subagent"
+	RunShapeChildJob         = "child_job"
+)
+
+// ReportRunRequest is POST /v1/leases/{id}/runs (mesh-specs TRD "Run"):
+// the report_run node tool's own call, opening an in-process run
+// (Start set, End and Outcome empty) and, called again on the same
+// run_id, closing it (End and Outcome set, Start empty) — a run's own
+// isolation is the harness's, not the node's, so this is how it is
+// known to the tree at all. ParentRunID is empty on a root.
+type ReportRunRequest struct {
+	RunID          string     `json:"run_id"`
+	ParentRunID    string     `json:"parent_run_id,omitempty"`
+	Kind           string     `json:"kind,omitempty"`
+	KindRevision   string     `json:"kind_revision,omitempty"`
+	Harness        string     `json:"harness,omitempty"`
+	HarnessVersion string     `json:"harness_version,omitempty"`
+	Model          string     `json:"model,omitempty"`
+	Account        string     `json:"account,omitempty"`
+	Shape          string     `json:"shape"`
+	Start          *time.Time `json:"start,omitempty"`
+	End            *time.Time `json:"end,omitempty"`
+	Outcome        string     `json:"outcome,omitempty"`
+}
+
+// RunCallRequest is POST /v1/leases/{id}/runs/calls (mesh-specs TRD
+// "Run"): the relay's own fold of one model call it metered, tagged on
+// the run_id the request's X-Mesh-Run-Id header carried
+// (internal/nodev1's RunIDHeader), so an in-process run's spend is
+// attributed even when the harness never calls report_run for it.
+// Revision is the price table entry's own revision the call was priced
+// under, so a later price change never reaches a call already
+// recorded.
+type RunCallRequest struct {
+	RunID            string  `json:"run_id"`
+	Provider         string  `json:"provider,omitempty"`
+	Model            string  `json:"model"`
+	TokensInput      int64   `json:"tokens_input"`
+	TokensOutput     int64   `json:"tokens_output"`
+	TokensCacheRead  int64   `json:"tokens_cache_read"`
+	TokensCacheWrite int64   `json:"tokens_cache_write"`
+	CostCents        float64 `json:"cost_cents"`
+	Revision         int64   `json:"revision,omitempty"`
+}

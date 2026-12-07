@@ -882,3 +882,70 @@ func TestARaisedPriceNeverReachesAnAlreadyMeteredCall(t *testing.T) {
 		t.Fatalf("a call made after the raise did not price under the new revision: %+v", rec2)
 	}
 }
+
+// Two model calls proxied through the same account's relay, each
+// tagged with its own run_id, are each forwarded once — the exact
+// usage and cost Meter.record kept for that call, mesh-specs TRD
+// "Run"'s RecordRunCall. sessionAccount.report is the hook: a
+// production lease wires it to reportRunCall (client_runs.go), which
+// posts to Mesh; here it is a fake recording the calls directly, the
+// way the fixture-driven meshapi.Client is checked on its own
+// (TestClientSpeaksTheContract).
+func TestEachMeteredCallIsForwardedOnceOnItsOwnRunID(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if atomic.AddInt32(&calls, 1) == 1 {
+			io.WriteString(w, `{"id":"msg_1","type":"message","model":"claude-haiku-4-5","usage":{"input_tokens":100,"output_tokens":20}}`)
+			return
+		}
+		io.WriteString(w, `{"id":"msg_2","type":"message","model":"claude-haiku-4-5","usage":{"input_tokens":200,"output_tokens":40}}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	a := &sessionAccount{auth: modelAuth{provider: "anthropic", header: "X-Api-Key", envVar: "ANTHROPIC_API_KEY"}, own: "sk-ant-test"}
+	a.meterFor().Table().Set("claude-haiku-4-5", pricing.Price{Input: 300, Output: 1500})
+
+	var mu sync.Mutex
+	var forwarded []MeterRecord
+	a.report = func(rec MeterRecord) {
+		mu.Lock()
+		forwarded = append(forwarded, rec)
+		mu.Unlock()
+	}
+
+	for _, runID := range []string{"run_a", "run_b"} {
+		if status := meteredCall(t, a, "anthropic", srv.URL, "/v1/messages", runID, "X-Api-Key"); status != http.StatusOK {
+			t.Fatalf("the relay call for %s answered %d", runID, status)
+		}
+	}
+
+	mu.Lock()
+	got := append([]MeterRecord(nil), forwarded...)
+	mu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("got %d forwarded calls, want 2: %+v", len(got), got)
+	}
+	for _, runID := range []string{"run_a", "run_b"} {
+		var fwd *MeterRecord
+		for i := range got {
+			if got[i].RunID == runID {
+				fwd = &got[i]
+			}
+		}
+		if fwd == nil {
+			t.Fatalf("no call forwarded for %s: %+v", runID, got)
+		}
+		recs := a.meterFor().Records(runID)
+		if len(recs) != 1 {
+			t.Fatalf("the meter kept %d records for %s, want 1", len(recs), runID)
+		}
+		if *fwd != recs[0] {
+			t.Fatalf("%s forwarded %+v, the meter kept %+v", runID, *fwd, recs[0])
+		}
+	}
+	if got[0].RunID == got[1].RunID {
+		t.Fatalf("both calls forwarded on the same run_id: %+v", got)
+	}
+}

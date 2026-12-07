@@ -1,0 +1,18 @@
+{
+  "name": "lease-runs-call",
+  "method": "POST",
+  "path": "/v1/leases/8f2d46db-25cb-553c-8549-41b058095c28/runs/calls",
+  "caller": "node",
+  "request": {
+    "run_id": "run_0a1b2c3d",
+    "provider": "anthropic",
+    "model": "sonnet",
+    "tokens_input": 500,
+    "tokens_output": 250,
+    "tokens_cache_read": 0,
+    "tokens_cache_write": 0,
+    "cost_cents": 1.5,
+    "revision": 3
+  },
+  "status": 204
+}

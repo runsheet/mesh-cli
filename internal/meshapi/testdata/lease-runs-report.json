@@ -1,0 +1,19 @@
+{
+  "name": "lease-runs-report",
+  "method": "POST",
+  "path": "/v1/leases/8f2d46db-25cb-553c-8549-41b058095c28/runs",
+  "caller": "node",
+  "request": {
+    "run_id": "run_0a1b2c3d",
+    "parent_run_id": "run_root",
+    "kind": "build",
+    "kind_revision": "7",
+    "harness": "claude-code",
+    "harness_version": "2.1.0",
+    "model": "sonnet",
+    "account": "acct-team-a",
+    "shape": "in_process",
+    "start": "2026-01-01T00:00:00Z"
+  },
+  "status": 204
+}

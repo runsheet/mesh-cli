@@ -214,6 +214,16 @@ func TestClientSpeaksTheContract(t *testing.T) {
 			decode(t, f.Request, &req)
 			return nil, c.Usage(context.Background(), idOf(f.Path, 3), req)
 		},
+		"lease-runs-report": func(c *meshapi.Client, f meshapitest.Fixture) (any, error) {
+			var req meshapi.ReportRunRequest
+			decode(t, f.Request, &req)
+			return nil, c.ReportRun(context.Background(), idOf(f.Path, 3), req)
+		},
+		"lease-runs-call": func(c *meshapi.Client, f meshapitest.Fixture) (any, error) {
+			var req meshapi.RunCallRequest
+			decode(t, f.Request, &req)
+			return nil, c.RecordRunCall(context.Background(), idOf(f.Path, 3), req)
+		},
 		"lease-usage-counts": func(c *meshapi.Client, f meshapitest.Fixture) (any, error) {
 			var req meshapi.UsageRequest
 			decode(t, f.Request, &req)

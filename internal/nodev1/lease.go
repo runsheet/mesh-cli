@@ -294,6 +294,9 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 	if err != nil {
 		return outcome{err: credentialFailed(err), cause: context.Cause(ctx)}
 	}
+	// every call the account's relay meters is folded onto its run at
+	// Mesh as the call is answered (modelrelay.go, client_runs.go)
+	account.report = r.reportRunCall(b.LeaseID)
 	// a routed lease whose account the node last read as limited is
 	// handed back model_rate_limited, naming its harness, before any
 	// checkout (harnessroute.go)
