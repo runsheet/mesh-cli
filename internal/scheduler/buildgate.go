@@ -15,11 +15,21 @@ import "fmt"
 // touched; only a new Build ask is held back, and only until the gate
 // ask is granted (or gives up waiting) and Scheduler.gateWaiting falls
 // back to zero.
+//
+// A Build ask does not wait behind a gate backlog forever (goal
+// a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-8):
+// once it has itself waited in Take for Scheduler.BuildAging, it is
+// granted even though a Gate ask still waits, so a gate backlog that
+// never clears cannot starve every build behind it. Only the aged ask
+// is let through; a newer Build ask waiting beside it that has not
+// itself reached BuildAging is still refused.
 
 // behindGateLocked is fitRestLocked's refusal for a Build ask while a
-// Gate ask waits in Take for room; nil when ask may proceed.
-func (s *Scheduler) behindGateLocked(ask Ask) error {
-	if ask.Build && s.gateWaiting > 0 {
+// Gate ask waits in Take for room; nil when ask may proceed. agedBuild
+// is whether this particular Build ask has itself waited in Take past
+// Scheduler.BuildAging, which lets it through regardless.
+func (s *Scheduler) behindGateLocked(ask Ask, agedBuild bool) error {
+	if ask.Build && s.gateWaiting > 0 && !agedBuild {
 		return fmt.Errorf("%w: behind gate validation (a gate validation waits for room)", ErrNoRoom)
 	}
 	return nil

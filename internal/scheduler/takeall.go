@@ -155,7 +155,7 @@ func (s *Scheduler) grantAllLocked(asks []Ask, ticket uint64, own *Lease) ([]*Le
 	if reclaim {
 		need = append(append([]Ask(nil), asks...), own.ask)
 	}
-	if _, err := s.fitInLocked(combined(need), s.usedViewLocked(true)); err != nil {
+	if _, err := s.fitInLocked(combined(need), s.usedViewLocked(true), false); err != nil {
 		return nil, err
 	}
 	if reclaim {

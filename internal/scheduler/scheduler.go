@@ -175,6 +175,11 @@ type Scheduler struct {
 	Now func() time.Time
 	// Logf hears leases that lapse; nothing is logged when nil.
 	Logf func(format string, args ...any)
+	// BuildAging is how long a Build ask waits in Take behind a gate
+	// validation's own wait before it is granted anyway (buildgate.go,
+	// goal a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-8);
+	// 0 (the default) never ages a build past the gate.
+	BuildAging time.Duration
 
 	mu    sync.Mutex
 	total Capacity
@@ -353,20 +358,23 @@ func (s *Scheduler) usedViewLocked(skipYielded bool) used {
 // A CPU or memory ask bigger than the node's whole total fits when
 // nothing else holds any: it runs alone rather than never.
 func (s *Scheduler) fitLocked(ask Ask) error {
-	_, err := s.fitWhereLocked(ask)
+	_, err := s.fitWhereLocked(ask, false)
 	return err
 }
 
 // fitWhereLocked is nil when ask fits, and what it draws of its
 // reserve when it does: the reserve's free room first (its person share
 // first for a person's validation), the rest of the ask from the
-// general room, the total less every reserve.
-func (s *Scheduler) fitWhereLocked(ask Ask) (draw, error) {
-	return s.fitInLocked(ask, s.usedLocked())
+// general room, the total less every reserve. agedBuild is whether ask
+// is a Build ask that has itself waited in Take past Scheduler.BuildAging
+// (buildgate.go): it lets the ask through a waiting gate validation that
+// would otherwise refuse it.
+func (s *Scheduler) fitWhereLocked(ask Ask, agedBuild bool) (draw, error) {
+	return s.fitInLocked(ask, s.usedLocked(), agedBuild)
 }
 
 // fitInLocked is fitWhereLocked beside what u says is held.
-func (s *Scheduler) fitInLocked(ask Ask, u used) (draw, error) {
+func (s *Scheduler) fitInLocked(ask Ask, u used, agedBuild bool) (draw, error) {
 	t := s.total
 	eff := s.effectiveReservesLocked()
 	for _, r := range eff {
@@ -377,7 +385,7 @@ func (s *Scheduler) fitInLocked(ask Ask, u used) (draw, error) {
 	rest := ask
 	rest.CPUs = math.Max(ask.CPUs-d.cpus(), 0)
 	rest.MemGB = math.Max(ask.MemGB-d.mem(), 0)
-	if err := s.fitRestLocked(rest, u, t); err != nil {
+	if err := s.fitRestLocked(rest, u, t, agedBuild); err != nil {
 		if name := ask.reserveName(); name != "" && errors.Is(err, ErrNoRoom) {
 			err = fmt.Errorf("%w; the %s reserve has %s free", err, name, freeLine(reserveFree(ask, u, eff)))
 		}
@@ -388,8 +396,8 @@ func (s *Scheduler) fitInLocked(ask Ask, u used) (draw, error) {
 
 // fitRestLocked is fitLocked's checks against general room t, for what
 // of ask its reserve does not take.
-func (s *Scheduler) fitRestLocked(ask Ask, u used, t Capacity) error {
-	if err := s.behindGateLocked(ask); err != nil {
+func (s *Scheduler) fitRestLocked(ask Ask, u used, t Capacity, agedBuild bool) error {
+	if err := s.behindGateLocked(ask, agedBuild); err != nil {
 		return err
 	}
 	if t.CPUs > 0 && ask.CPUs > 0 && u.cpus+ask.CPUs > t.CPUs+eps && !(ask.CPUs > t.CPUs && u.cpus < eps) {
@@ -433,9 +441,16 @@ func (s *Scheduler) TryTake(ask Ask) (*Lease, error) {
 }
 
 func (s *Scheduler) grantLocked(ask Ask) (*Lease, error) {
+	return s.grantAgedLocked(ask, false)
+}
+
+// grantAgedLocked is grantLocked with agedBuild naming whether ask is a
+// Build ask that has itself waited in Take past Scheduler.BuildAging
+// (buildgate.go), letting it through a waiting gate validation.
+func (s *Scheduler) grantAgedLocked(ask Ask, agedBuild bool) (*Lease, error) {
 	now := s.now()
 	s.lapseLocked(now)
-	d, err := s.fitWhereLocked(ask)
+	d, err := s.fitWhereLocked(ask, agedBuild)
 	if err != nil {
 		return nil, err
 	}
@@ -478,8 +493,12 @@ func (s *Scheduler) Take(ctx context.Context, ask Ask) (*Lease, error) {
 		}
 	}()
 	for {
-		l, err := s.grantLocked(ask)
+		agedBuild := ask.Build && w != nil && s.BuildAging > 0 && !s.now().Before(w.since.Add(s.BuildAging))
+		l, err := s.grantAgedLocked(ask, agedBuild)
 		if err == nil {
+			if agedBuild {
+				s.logf("scheduler: %s's build ask aged past %s behind a gate validation; granting it anyway", ask.Owner, s.BuildAging)
+			}
 			s.mu.Unlock()
 			return l, nil
 		}
