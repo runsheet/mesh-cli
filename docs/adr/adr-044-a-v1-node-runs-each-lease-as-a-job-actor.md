@@ -1546,3 +1546,45 @@ gate needs free, a new 1-cpu `Build` ask is still refused naming
 enough once a gate is waiting. Releasing the remaining two builds frees
 the gate's own 16 cpus; its `Take` is granted, and a `Build` ask tried
 only after is admitted again.
+
+### Amendment, 2026-12-07: a build held behind the gate ages past `BuildAging`
+
+Goal `a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node`,
+item 6, extending the amendment above. Holding every new `Build` ask
+back for as long as a `Gate` ask waits is itself a starvation risk the
+other way: a gate validation whose own ask never gets enough room —
+because the node is simply busy with other, unrelated work the gate's
+own class does not outrank — would otherwise refuse every build
+forever, with nothing admitted until that gate ask is granted or gives
+up.
+
+`Scheduler.BuildAging` (`time.Duration`, zero value disables it) bounds
+how long a `Build` ask's own owner may be refused "behind gate
+validation" before `behindGateLocked` admits it anyway, even though the
+`Gate` ask is still waiting: `behindGateLocked` tracks, per owner, the
+clock time (`Scheduler.Now`) it was first refused this way
+(`Scheduler.buildBlockedSince`); once `Scheduler.now()` minus that time
+reaches `BuildAging`, the ask is let through — `Scheduler.Logf` is
+called naming the owner and how long it waited — and the owner's
+tracked block is cleared. The ask still has to fit the node's general
+room beside everything else held; aging only lifts the gate's own
+refusal, not a CPU or memory shortfall. The map entry is also cleared
+the next time the same owner is asked once `gateWaiting` has fallen
+back to zero, so a build that is never retried while blocked leaves at
+most one stale timestamp behind, not a growing list. `BuildAging` of
+zero (the default) is this amendment's whole prior behaviour unchanged:
+a `Build` ask waits behind a waiting `Gate` ask for as long as the gate
+waits, with no limit.
+
+`TestABuildPastItsAgingIsAdmittedAheadOfAWaitingGateValidation`
+(`internal/scheduler/buildgate_test.go`) repeats the scenario above
+with `Scheduler.BuildAging` set to 20 minutes and a fake `Now`: the same
+1-cpu `Build` ask is refused "behind gate validation" first, same as
+without aging: then, with the `Gate` ask still waiting on only 8 of its
+16 cpus, the fake clock is advanced 20 minutes and the same ask is tried
+again — admitted this time, with `Scheduler.Logf` called naming the
+build and `BuildAging`.
+
+Scope: no job kind sets `Scheduler.BuildAging` yet; it is read only when
+a node sets it, and a node that leaves it at zero runs exactly as this
+ADR's prior amendment describes.

@@ -119,7 +119,11 @@ type Ask struct {
 	// Gate ask waits in Take for room, so a stream of small builds can
 	// never starve a gate validation that only needs its room to free
 	// once. A build already held when a gate starts waiting is not
-	// touched; only a new Build ask is held back.
+	// touched; only a new Build ask is held back, and only until it ages
+	// past Scheduler.BuildAging (goal
+	// a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-6):
+	// a gate validation that itself never gets enough room must not
+	// starve every build forever.
 	Build bool
 	// Gate is a gate validation's ask (same goal): while it waits in
 	// Take for room, no new Build ask is granted until it is (or it
@@ -175,6 +179,13 @@ type Scheduler struct {
 	Now func() time.Time
 	// Logf hears leases that lapse; nothing is logged when nil.
 	Logf func(format string, args ...any)
+	// BuildAging is how long a Build ask's owner may be refused behind a
+	// waiting Gate ask before it is admitted anyway, even though the
+	// Gate ask still waits (buildgate.go, goal
+	// a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-6).
+	// 0 disables aging: a Build ask waits behind the gate for as long as
+	// the gate waits, with no limit.
+	BuildAging time.Duration
 
 	mu    sync.Mutex
 	total Capacity
@@ -189,6 +200,10 @@ type Scheduler struct {
 	exclusiveWaiting int
 	// gateWaiting counts Gate asks waiting in Take (buildgate.go).
 	gateWaiting int
+	// buildBlockedSince is each Build ask's owner that behindGateLocked
+	// has refused behind a waiting gate, first blocked (buildgate.go's
+	// aging).
+	buildBlockedSince map[string]time.Time
 	// allWaiting is the all-or-nothing takes waiting in TakeAll, oldest
 	// first, and allN the last ticket given (takeall.go).
 	allWaiting []allWaiter
