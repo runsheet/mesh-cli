@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -324,6 +325,56 @@ func TestHandoffCarriesLanes(t *testing.T) {
 	}
 	if free := rt2.Scheduler.Free(); free.CPUs != 32 {
 		t.Fatalf("the lease's end left %g cpus held", 32-free.CPUs)
+	}
+}
+
+// adoptLanes asks the same Build/Gate as the lease's own ask for every
+// lane it adopts (goal
+// a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-9): a
+// node restarted mid-lease that adopts a build's running lanes must not
+// let them cut ahead of a gate validation already waiting for room, and
+// an adopted gate validation's lanes must still mark Gate — the same
+// asks TestLeaseAskMarksBuildAndGateKinds checks for a freshly admitted
+// lease's own ask and its laneAsk-built lanes, exercised here for
+// adoptLanes's own hand-built asks instead.
+func TestAdoptLanesMarksBuildAndGateKinds(t *testing.T) {
+	for _, tc := range []struct {
+		kind      string
+		wantBuild bool
+		wantGate  bool
+	}{
+		{"runsheet/build", true, false},
+		{"runsheet/validate", false, true},
+		{"runsheet/evaluate", false, true},
+		{"runsheet/plan", false, false},
+	} {
+		rt := testRuntime(t)
+		rt.Scheduler = scheduler.New(scheduler.Capacity{CPUs: 64, MemGB: 200, Slots: 10})
+		id := "lease-" + path.Base(tc.kind)
+		st := &handoffState{
+			Brief: &meshapi.Brief{LeaseID: id, Kind: tc.kind},
+			Lanes: &handoffLanes{Pods: []handoffLane{{Name: "lane-1", Pod: "pod-1", CPUs: 1, MemGB: 1}}},
+		}
+		a, err := actor.Start(rt.leaseDir(id), actor.Record{LeaseID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt.adoptLanes(context.Background(), a, id, st)
+
+		var ask scheduler.Ask
+		var found bool
+		for _, l := range rt.Scheduler.Leases() {
+			if l.Owner == id+"/lane-lane-1" {
+				found, ask = true, l.Ask
+			}
+		}
+		if !found {
+			t.Fatalf("%s: adoptLanes did not hold its lane's room", tc.kind)
+		}
+		if ask.Build != tc.wantBuild || ask.Gate != tc.wantGate {
+			t.Fatalf("%s: adopted lane ask Build=%v Gate=%v, want Build=%v Gate=%v (same as the lease's own)", tc.kind, ask.Build, ask.Gate, tc.wantBuild, tc.wantGate)
+		}
+		a.Release()
 	}
 }
 

@@ -1650,6 +1650,12 @@ is set on a running node.
 lane asks (through `admit`) together, for a build, a validate, an
 evaluate and a plan brief: `Ask.Build`/`Ask.Gate` land the same way on
 both, and an unrelated kind gets neither.
+`TestAdoptLanesMarksBuildAndGateKinds` (`internal/nodev1/admit_test.go`)
+checks the same four kinds through `adoptLanes`'s own hand-built asks
+instead — a node restarted mid-lease adopting a build's or a gate
+validation's running lanes marks them the same way `admit`'s lanes are
+marked, not the general-room asks `TestLeaseAskMarksBuildAndGateKinds`
+already covers.
 `TestANewBuildIsRefusedBehindAWaitingGateValidation` now also asserts
 the refusal names the waiting `Gate` ask's own `Owner`
 ("behind gate validation gate"), not just the unnamed substring.
