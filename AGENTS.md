@@ -490,6 +490,33 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
   the rule's requests until one succeeds. See ADR-045 (the relay's TLS
   termination for named hosts) and ADR-047 (git-host routing per the
   job's brief) for the rest of the tunnel this rides.
+  A mobile_build lease's own mac signing material — the four refs
+  `access.mac_signing` names (the signing certificate, its password,
+  the mobile provisioning profile and the lease's own temporary
+  keychain's password) — is the one exception to the pattern above
+  (`internal/nodev1/macsigning.go`, ADR-046's amendment of 2026-12-07):
+  asked of Latchkey the same way, but never an `egress.InjectRule` on
+  the tunnel and never on the wire, since no request of the session's
+  carries it; it is written once, under the lease's own directory —
+  the certificate imported into a keychain of the lease's own rather
+  than left a bare file — and shared onto the lease's own pod as its
+  own named mount (`macSigningMount`, `internal/nodev1/podsession.go`)
+  the same write-confined way its tenant cache overlays are, on either
+  lane: every mobile_build lease opens a pod, a `--mac-lane` one on the
+  darwin Runtime included (item 6 above), so there is no path left that
+  writes this material to a lease's pod-less host directory. Removed
+  whole, the keychain's own deletion called rather than its directory
+  merely swept, the moment the lease ends. Neither keychain password
+  ever reaches `security`'s own command line, which a co-resident
+  process on the mac lane's shared operator account could read via
+  `ps`: `security -i` takes each command, password included, on its
+  own stdin instead. That stdin protocol is itself line-oriented, one
+  command a line, so a tenant-supplied password carrying a newline,
+  carriage return or NUL byte is refused before anything is written or
+  the keychain is ever touched (`macSigningPasswordClean`,
+  `credentialError` `product`) rather than fed to `security`, where it
+  would end its line early and let the rest be read as a further
+  command in the same privileged session.
   `mesh mcp`'s work tools (a legacy, gateway-backed path, still live)
   have a fallback of their own: they call the platform's hosted
   `mesh_claim`, `mesh_progress`, `mesh_ask`, `mesh_finish` and

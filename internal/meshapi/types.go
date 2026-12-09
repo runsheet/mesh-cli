@@ -569,6 +569,14 @@ type Access struct {
 	Mint []MintGrant `json:"mint,omitempty"`
 	// Federation are FederationTarget refs (latchkey ADR 031 §3, gap 32).
 	Federation []FederationRef `json:"federation,omitempty"`
+	// MacSigning are Latchkey Secret refs a mobile_build lease's own
+	// mac-signing material is asked on — the signing certificate, its
+	// password, the mobile provisioning profile and the lease's own
+	// temporary keychain's password (nodev1/macsigning.go,
+	// MacSigningRefs) — written once under the lease's own directory for
+	// its session's own build tools, never injected into a request as
+	// Secrets is.
+	MacSigning []string `json:"mac_signing,omitempty"`
 }
 
 // MintGrant is one entry of access.mint: a connection the lease's relay
