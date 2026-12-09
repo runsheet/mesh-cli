@@ -5,6 +5,11 @@ import (
 	"strings"
 )
 
+// hostGate and diskGate below judge the whole host alike for every
+// kind; pressure.go's PressureGate judges a single PSI reading by
+// kind instead, through PressurePriority's ranking rather than a
+// floor every kind shares (pressure.go's package doc has the detail).
+
 // Host is the floor past which the node backs off a hot or
 // short-of-memory host (Mesh v1 spec amendment, "A node backs off a hot
 // host", reimplemented from the legacy node's HostConfig since nodev1

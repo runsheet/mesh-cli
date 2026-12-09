@@ -125,6 +125,38 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
   `refusedHostsLocked` in `drain.go`); a host that stops recurring
   simply falls off the list the next time `Status` is read, nothing
   marks the moment it ages out.
+- **PSI and priority-based admission** (`internal/nodev1/pressure.go`,
+  `config.go`; goal memory-pressure-freezes-the-lowest-priority-job):
+  beside the host-wide load/memory/CPU gate `hostGate` already runs
+  (ADR-031), `PressureGate.Refuse(kind, now)` judges a single PSI
+  reading by kind. `PressureSettings` (`ReadPressureSettings`,
+  node.yaml's `v1.pressure`) names the thresholds —
+  `MemoryFullAvg10Max` (memory.pressure's `full` avg10, default 5%)
+  and `CPUSomeAvg10Max` (cpu.pressure's `some` avg10, default 40%) —
+  and `Sustained` (default 30s), the window a reading must stay over
+  its threshold before `Refuse` gates on it at all, so a brief spike
+  never gates. Which kind pays for sustained pressure is
+  `PressurePriority` (`PressureSettings.Priority`): kind names, lowest
+  priority first; `Refuse` refuses only `Priority[0]`, leaving every
+  other kind — named in the list or not — alone, and never refuses one
+  of `PressureGate.ValidationKinds` (the node's own `validate`/
+  `evaluate`, same short names as `Runtime.ValidationKinds`). With no
+  `Priority` set, every kind but the validation ones ties for lowest
+  and `Refuse` refuses them alike. `PressureSettings.Freezable(kind)`
+  is separate from admission: it answers whether a later item's
+  freeze (cgroup-pausing a running lease to relieve pressure, instead
+  of refusing a new one) may ever touch a lease of that kind, true
+  only for a kind `v1.pressure.freezable` names; with no entry for it —
+  a job kind or a harness/session kind (`claude-code`, `codex`) alike —
+  it defaults to false, so nothing is frozen until an operator says it
+  may be. `CgroupPSI{Dir}.Read()` reads one lease's own cgroup
+  `memory.pressure`/`cpu.pressure` for a `PSIReading` (`SomeAvg10`,
+  `SomeAvg60`, `FullAvg10`, `FullAvg60`), independent of the host-wide
+  reading `HostProbe` already takes (`hostprobe_linux.go`'s own
+  `parsePressureFile` reads only the `some` line, for that host-wide
+  reading alone). `Refuse` is not yet called from `Run`'s take loop —
+  this item is the reader, the settings and the gate; wiring it to a
+  live take, and the freeze itself, are a later item's.
 - `internal/latchkey/` + `internal/auth/token.go`: the machine
   credential — Latchkey's device flow, the rotating refresh grant, and
   the `~/.mesh/token` that holds either shape behind one `TokenSource`
