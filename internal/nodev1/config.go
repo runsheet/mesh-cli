@@ -59,6 +59,13 @@ const DefaultCPUSomeAvg10Max = 40.0
 // brief spike never gates.
 const DefaultPressureSustained = 30 * time.Second
 
+// DefaultMaxFrozen is how long freeze.go leaves a lease frozen before
+// handing it back infrastructure, when PressureSettings names no
+// MaxFrozen of its own: long enough that a lease survives a pressure
+// spell this node can actually relieve, short enough that a host stuck
+// hot does not sit on a job's place forever.
+const DefaultMaxFrozen = 20 * time.Minute
+
 // PressureSettings is v1.pressure's settings (ReadPressureSettings):
 // pressure.go's admission gate's thresholds and sustained window,
 // PressurePriority's ranking of which kind pays for sustained
@@ -84,6 +91,10 @@ type PressureSettings struct {
 	// harness/session kinds ("claude-code", "codex") included, same
 	// as any job kind.
 	FreezableKinds map[string]bool
+	// MaxFrozen is how long freeze.go leaves a lease frozen before
+	// handing it back cause infrastructure, rather than leaving it
+	// paused indefinitely. DefaultMaxFrozen when zero.
+	MaxFrozen time.Duration
 }
 
 func (s PressureSettings) memoryMax() float64 {
@@ -114,6 +125,26 @@ func (s PressureSettings) Freezable(kind string) bool {
 	return s.FreezableKinds[path.Base(kind)]
 }
 
+func (s PressureSettings) maxFrozen() time.Duration {
+	if s.MaxFrozen > 0 {
+		return s.MaxFrozen
+	}
+	return DefaultMaxFrozen
+}
+
+// thawMemoryMax and thawCPUMax are half memoryMax/cpuMax: the freeze
+// watcher's own floor for thawing a frozen lease, well under the
+// admission gate's own threshold so a reading that merely dipped under
+// the admission floor does not thaw a lease only to have the next
+// reading refreeze it.
+func (s PressureSettings) thawMemoryMax() float64 { return s.memoryMax() / 2 }
+func (s PressureSettings) thawCPUMax() float64    { return s.cpuMax() / 2 }
+
+// thawSustainedFor is double sustainedFor: thawing waits for a longer
+// calm than admission waits for a pressure spell, so a lease is not
+// thawed only to be refrozen a few seconds later.
+func (s PressureSettings) thawSustainedFor() time.Duration { return 2 * s.sustainedFor() }
+
 type nodeYAMLPressure struct {
 	V1 struct {
 		Pressure *struct {
@@ -122,6 +153,7 @@ type nodeYAMLPressure struct {
 			Sustained          string          `yaml:"sustained"`
 			Priority           []string        `yaml:"priority"`
 			Freezable          map[string]bool `yaml:"freezable"`
+			MaxFrozen          string          `yaml:"max_frozen"`
 		} `yaml:"pressure"`
 	} `yaml:"v1"`
 }
@@ -166,6 +198,13 @@ func ReadPressureSettings(file string, def PressureSettings) (PressureSettings, 
 	}
 	if p.Freezable != nil {
 		out.FreezableKinds = p.Freezable
+	}
+	if p.MaxFrozen != "" {
+		d, err := time.ParseDuration(p.MaxFrozen)
+		if err != nil {
+			return def, fmt.Errorf("v1.pressure.max_frozen: %w", err)
+		}
+		out.MaxFrozen = d
 	}
 	return out, nil
 }

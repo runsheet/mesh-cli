@@ -37,6 +37,10 @@ type timeBudget struct {
 	// repository's budget (validatebudget.go), which request_time must
 	// not carry past it
 	fixed bool
+	// pausedAt is when Pause last stopped the clock, zero while
+	// running: freeze.go's own use, so a lease frozen for relief of
+	// host pressure spends none of its own time budget while paused.
+	pausedAt time.Time
 
 	done chan struct{}
 }
@@ -129,6 +133,53 @@ func (b *timeBudget) Extend(d time.Duration) bool {
 		b.warnTimer = time.AfterFunc(warnAt, b.warn)
 	}
 	return true
+}
+
+// Pause stops the budget's clock, as freeze.go does the moment it
+// freezes a lease: the deadline (and the one warning before it) sit
+// still until Resume. A budget already done, or already paused, is
+// unchanged.
+func (b *timeBudget) Pause() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed || !b.pausedAt.IsZero() {
+		return
+	}
+	b.pausedAt = time.Now()
+	if b.timer != nil {
+		b.timer.Stop()
+	}
+	if b.warnTimer != nil {
+		b.warnTimer.Stop()
+	}
+}
+
+// Resume restarts the budget's clock, pushing the deadline out by
+// exactly how long Pause left it stopped — the frozen time spends
+// nothing of the session's own budget. A budget already done, or not
+// paused, is unchanged.
+func (b *timeBudget) Resume() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed || b.pausedAt.IsZero() {
+		return
+	}
+	paused := time.Since(b.pausedAt)
+	b.pausedAt = time.Time{}
+	b.deadline = b.deadline.Add(paused)
+	remaining := time.Until(b.deadline)
+	if b.timer != nil {
+		b.timer.Reset(remaining)
+	}
+	if b.warnTimer != nil {
+		b.warnTimer.Stop()
+	}
+	b.warnTimer = nil
+	if !b.warned {
+		if warnAt := remaining - warnLead(remaining); warnAt > 0 {
+			b.warnTimer = time.AfterFunc(warnAt, b.warn)
+		}
+	}
 }
 
 // spent is whether the budget ran out (and not its parent, nor Stop).

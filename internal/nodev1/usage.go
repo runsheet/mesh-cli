@@ -68,6 +68,11 @@ type ContainerUse struct {
 	CPUUsec uint64
 	MemNow  uint64
 	MemPeak uint64
+	// Dir is the container's own cgroup v2 directory, "" when the
+	// meter does not resolve one (the fake meter tests run under).
+	// freeze.go's watcher reads it to find a running lease's cgroup
+	// without a podman-specific lookup of its own.
+	Dir string
 }
 
 // UsageMeter reads the node's running containers' cgroups.
@@ -311,6 +316,17 @@ func (r *Runtime) readPeaks(ctx context.Context, only ...string) {
 			}
 		}
 		e.Value.peaks.add(now, mine)
+		// cgroupDir is freeze.go's own use: the lease's agent container's
+		// cgroup, kept once found since it does not move for the lease's
+		// life.
+		if e.Value.cgroupDir == "" {
+			for _, c := range mine {
+				if c.Dir != "" && c.Name == pod {
+					e.Value.cgroupDir = c.Dir
+					break
+				}
+			}
+		}
 	}
 }
 
@@ -393,7 +409,7 @@ func (m PodmanMeter) Read(ctx context.Context) ([]ContainerUse, error) {
 		}
 		now := readUint(filepath.Join(dir, "memory.current"))
 		peak := readUint(filepath.Join(dir, "memory.peak"))
-		cs = append(cs, ContainerUse{Name: row.Names[0], CPUUsec: usec, MemNow: now, MemPeak: max(peak, now)})
+		cs = append(cs, ContainerUse{Name: row.Names[0], CPUUsec: usec, MemNow: now, MemPeak: max(peak, now), Dir: dir})
 	}
 	return cs, nil
 }

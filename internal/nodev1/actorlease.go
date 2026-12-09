@@ -123,6 +123,13 @@ func (r *Runtime) runActor(ctx context.Context, tk *meshapi.Take, room *schedule
 		r.endActor(a, id, end, func() { r.handBack(id, end.Cause, end.Reason, "") })
 		return
 	}
+	if r.Pressure != nil {
+		if reason := r.Pressure.Refuse(b.Kind, time.Now()); reason != "" {
+			end := actor.End{Report: actor.ReportHandBack, Cause: meshapi.CauseCannotRun, Reason: "the node took no new lease of this kind: " + reason}
+			r.endActor(a, id, end, func() { r.handBack(id, end.Cause, end.Reason, "") })
+			return
+		}
+	}
 
 	renewDone := make(chan struct{})
 	go func() {

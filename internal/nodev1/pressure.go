@@ -27,21 +27,26 @@ import (
 // at all. With no ranking set every kind ties for lowest except the
 // node's own validation kinds, which are never refused — a validation
 // already running is short, and the node can simply wait to start a
-// build or a plan. Refuse is not yet called from Run's take loop
-// (that wiring, and the freeze itself, are a later item's); this item
-// is the reader, the settings and the gate alone.
+// build or a plan. Refuse is called from runLease (lease.go), once a
+// take is already in hand: a refused lease is handed back
+// cause cannot_run rather than run, the same shape room has no room
+// for a lease already uses.
 //
 // Independent of that node-wide reading, CgroupPSI reads one lease's
-// own cgroup PSI — for a later item to judge a single running lease
-// by, never mixed with the host-wide reading HostProbe already takes
-// (hostprobe_linux.go).
+// own cgroup PSI; freeze.go's watcher reads the node-wide PressureGate
+// instead (the same reading admission already judges a candidate kind
+// by), never the per-lease CgroupPSI, which is read elsewhere for its
+// own sake and not mixed with the host-wide reading HostProbe already
+// takes (hostprobe_linux.go).
 //
 // A kind's own Freezable flag (PressureSettings.Freezable,
-// v1.pressure.freezable) is separate from both: it says whether a
-// later item's freeze (cgroup-pausing a running lease to relieve
-// pressure, rather than refusing a new one) may ever touch a lease of
-// that kind; absent an entry a kind defaults to false, so nothing is
-// frozen until an operator says it may be.
+// v1.pressure.freezable) is separate from admission: it says whether
+// freeze.go's watcher may ever pause a running lease of that kind to
+// relieve pressure, rather than only refusing a new one; absent an
+// entry a kind defaults to false, so nothing is frozen until an
+// operator says it may be. See freeze.go for the freeze/thaw mechanism
+// itself: candidate selection, the cgroup.freeze and memory.high
+// writes, the paused time budget, and the max_frozen hand-back.
 
 // PSIReading is one PSI pressure file's `some` and `full` lines: the
 // share of the last 10 and 60 seconds some (Some) or every (Full)
@@ -124,9 +129,9 @@ type PressureProbe interface {
 
 // PressureGate is the priority-based admission gate: construct one
 // with Settings, Probe and ValidationKinds, and call Refuse(kind, now)
-// once per candidate kind, the way hostGate and diskGate are called
-// once per pass through Run's take loop (not yet wired there — see
-// the package doc above). ValidationKinds are the node's validation
+// once per lease taken (runLease, runActor — see the package doc
+// above), and Calm(now) from freeze.go's watcher. ValidationKinds are
+// the node's validation
 // kinds (Runtime.ValidationKinds' short names, "validate",
 // "evaluate"), never refused.
 type PressureGate struct {
@@ -134,8 +139,9 @@ type PressureGate struct {
 	Probe           PressureProbe
 	ValidationKinds []string
 
-	mu                 sync.Mutex
-	memSince, cpuSince time.Time
+	mu                         sync.Mutex
+	memSince, cpuSince         time.Time
+	memCalmSince, cpuCalmSince time.Time
 }
 
 // Refuse is "" when kind may take a new lease, else why it may not:
@@ -153,8 +159,8 @@ func (g *PressureGate) Refuse(kind string, now time.Time) string {
 		return ""
 	}
 	memMax, cpuMax := g.Settings.memoryMax(), g.Settings.cpuMax()
-	memSustained, memFor := g.sustain(&g.memSince, mem.Has && mem.FullAvg10 > memMax, now)
-	cpuSustained, cpuFor := g.sustain(&g.cpuSince, cpu.Has && cpu.SomeAvg10 > cpuMax, now)
+	memSustained, memFor := g.sustain(&g.memSince, mem.Has && mem.FullAvg10 > memMax, now, g.Settings.sustainedFor())
+	cpuSustained, cpuFor := g.sustain(&g.cpuSince, cpu.Has && cpu.SomeAvg10 > cpuMax, now, g.Settings.sustainedFor())
 	if !g.refusedKind(kind) {
 		return ""
 	}
@@ -170,9 +176,9 @@ func (g *PressureGate) Refuse(kind string, now time.Time) string {
 
 // sustain updates *since (zero the moment over turns false, set to
 // now the moment it first turns true) and answers whether it has
-// stayed true for at least Settings.sustainedFor(), and for how long —
-// never a brief spike.
-func (g *PressureGate) sustain(since *time.Time, over bool, now time.Time) (bool, time.Duration) {
+// stayed true for at least needed, and for how long — never a brief
+// spike.
+func (g *PressureGate) sustain(since *time.Time, over bool, now time.Time, needed time.Duration) (bool, time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !over {
@@ -183,7 +189,28 @@ func (g *PressureGate) sustain(since *time.Time, over bool, now time.Time) (bool
 		*since = now
 	}
 	elapsed := now.Sub(*since)
-	return elapsed >= g.Settings.sustainedFor(), elapsed
+	return elapsed >= needed, elapsed
+}
+
+// Calm is whether the reading has stayed under half Settings'
+// thresholds (thawMemoryMax, thawCPUMax) for twice Settings.Sustained
+// (thawSustainedFor) — freeze.go's own floor for thawing a lease it
+// froze, well under and well longer than Refuse's own admission gate,
+// so a lease is not thawed only to be refrozen a few seconds later. A
+// nil Probe, or a failed read, answers false: nothing is thawed on a
+// reading the node cannot trust.
+func (g *PressureGate) Calm(now time.Time) bool {
+	if g.Probe == nil {
+		return false
+	}
+	mem, cpu, err := g.Probe.Read()
+	if err != nil {
+		return false
+	}
+	needed := g.Settings.thawSustainedFor()
+	memCalm, _ := g.sustain(&g.memCalmSince, !mem.Has || mem.FullAvg10 <= g.Settings.thawMemoryMax(), now, needed)
+	cpuCalm, _ := g.sustain(&g.cpuCalmSince, !cpu.Has || cpu.SomeAvg10 <= g.Settings.thawCPUMax(), now, needed)
+	return memCalm && cpuCalm
 }
 
 // refusedKind is whether kind is the one Settings.Priority says pays

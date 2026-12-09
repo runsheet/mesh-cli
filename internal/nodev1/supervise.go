@@ -41,8 +41,14 @@ func (f fleet) Live() []supervisor.Live {
 		}
 		// an egress process still starting is the lease's as much as one
 		// named for its hand-off (setEgressStarting)
+		//
+		// a lease freeze.go has paused is Running false here: its session
+		// shows no progress by design, not because it stalled, so the
+		// stall watch above must never escalate or stop it for the quiet
+		// its own freeze causes (freeze.go's endFrozenTooLong, not the
+		// supervisor, is what ends a lease frozen too long)
 		out = append(out, supervisor.Live{
-			LeaseID: id, Running: l.actor.State() == actor.Running,
+			LeaseID: id, Running: l.actor.State() == actor.Running && l.frozen.IsZero(),
 			ProgressAt: l.progressAt, EscalatedAt: l.escalatedAt, Pod: l.pod,
 			EgressPID: cmp.Or(l.egressPID, l.egressStarting),
 		})
