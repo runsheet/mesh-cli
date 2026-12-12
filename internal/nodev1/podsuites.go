@@ -38,12 +38,14 @@ import (
 
 // suiteRunner is run_suite's runner for a lease: pod's when the lease
 // has one, else nil — which the tool runs on the host only when
-// hostSuites says so (nodeTools).
-func (r *Runtime) suiteRunner(b *meshapi.Brief, pod string) nodetools.SuiteRunner {
+// hostSuites says so (nodeTools). alsoDirs are the brief's own
+// also_checkout sibling directories (alsoCheckoutDirs), each mounted
+// read-only into every step's container beside its workspace.
+func (r *Runtime) suiteRunner(b *meshapi.Brief, pod string, alsoDirs []string) nodetools.SuiteRunner {
 	if pod == "" || r.Sandbox == nil {
 		return nil
 	}
-	return r.podSuites(pod, suiteLimits(b.Resources))
+	return r.podSuites(pod, suiteLimits(b.Resources), alsoDirs)
 }
 
 // hostSuites says whether run_suite may run its steps on the host: only
@@ -53,11 +55,13 @@ func (r *Runtime) hostSuites() bool {
 }
 
 // podSuites runs validate's steps in the lease's pod, every step run
-// whatever an earlier one did.
-func (r *Runtime) podSuites(pod string, limits sandbox.Limits) nodetools.SuiteRunner {
+// whatever an earlier one did. alsoDirs, each an also_checkout sibling
+// directory beside the workspace, is mounted read-only into every step
+// alongside the workspace.
+func (r *Runtime) podSuites(pod string, limits sandbox.Limits, alsoDirs []string) nodetools.SuiteRunner {
 	var n atomic.Int64
 	return func(ctx context.Context, workspace string, steps []validate.Step, env []string) ([]validate.StepResult, error) {
-		run := podStep{rt: r.Sandbox, pod: pod, image: r.PodImage, dir: workspace, limits: limits, n: &n, env: env}
+		run := podStep{rt: r.Sandbox, pod: pod, image: r.PodImage, dir: workspace, limits: limits, n: &n, env: env, alsoDirs: alsoDirs}
 		return validate.Run(ctx, steps, run, validate.Options{Dir: workspace, ContinueOnFailure: true})
 	}
 }
@@ -77,6 +81,10 @@ type podStep struct {
 	// env is the run's selection (nodetools.SelectionEnv), added to
 	// suiteEnv.
 	env []string
+	// alsoDirs are the brief's own also_checkout sibling directories,
+	// each mounted read-only beside the workspace (alsoCheckoutMounts):
+	// the only other host paths a step's container ever sees.
+	alsoDirs []string
 }
 
 // Run implements validate.Runner: a step past its timeout is exit 124,
@@ -91,7 +99,7 @@ func (s podStep) Run(ctx context.Context, cmd string, timeout time.Duration, std
 		Name:           fmt.Sprintf("%s-suite-%d", s.pod, s.n.Add(1)),
 		Image:          s.image,
 		Workdir:        s.dir,
-		Mounts:         []sandbox.Mount{{Source: s.dir, Target: s.dir}},
+		Mounts:         append([]sandbox.Mount{{Source: s.dir, Target: s.dir}}, alsoCheckoutMounts(s.alsoDirs)...),
 		Env:            append(append([]string(nil), suiteEnv...), s.env...),
 		Command:        []string{"sh", "-c", cmd},
 		Limits:         s.limits,
@@ -106,6 +114,18 @@ func (s podStep) Run(ctx context.Context, cmd string, timeout time.Duration, std
 		return -1, fmt.Errorf("the lease's pod %s: %w", s.pod, err)
 	}
 	return exit.Code, nil
+}
+
+// alsoCheckoutMounts is each also_checkout sibling directory
+// (alsoCheckoutDirs), mounted read-only at its own host path: the step
+// sees it at the same path the env var already names it by
+// (alsoCheckoutEnv), and no other host path beside its workspace.
+func alsoCheckoutMounts(dirs []string) []sandbox.Mount {
+	mounts := make([]sandbox.Mount, 0, len(dirs))
+	for _, d := range dirs {
+		mounts = append(mounts, sandbox.Mount{Source: d, Target: d, ReadOnly: true})
+	}
+	return mounts
 }
 
 // suiteLimits are a pod step's limits: the brief's CPUs and memory.

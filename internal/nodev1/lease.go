@@ -564,7 +564,7 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 	tnt := newTaintState(b.LeaseID, r.logf)
 	// run_suite's steps run in the lease's pod, never on a sandboxed
 	// node's host (podsuites.go)
-	suites := r.suiteRunner(b, pod)
+	suites := r.suiteRunner(b, pod, alsoCheckoutDirs(b, dir))
 	if lp != nil {
 		// the session's own pod, beside its services (podsession.go)
 		suites = lp.suites
