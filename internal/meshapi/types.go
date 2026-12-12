@@ -511,13 +511,25 @@ type ApplyAs struct {
 // node's relay. Vendor and BaseURL name the git vendor the job reaches
 // (Mesh v1 spec, "Many git vendors"): GitHub at Host when empty.
 type Git struct {
-	Host      string     `json:"host"`
-	Vendor    string     `json:"vendor,omitempty"`
-	BaseURL   string     `json:"base_url,omitempty"`
-	Repo      string     `json:"repo"`
-	Access    string     `json:"access"`
-	ReadRepos []string   `json:"read_repos,omitempty"`
-	Push      []PushRule `json:"push,omitempty"`
+	Host         string         `json:"host"`
+	Vendor       string         `json:"vendor,omitempty"`
+	BaseURL      string         `json:"base_url,omitempty"`
+	Repo         string         `json:"repo"`
+	Access       string         `json:"access"`
+	ReadRepos    []string       `json:"read_repos,omitempty"`
+	Push         []PushRule     `json:"push,omitempty"`
+	AlsoCheckout []AlsoCheckout `json:"also_checkout,omitempty"`
+}
+
+// AlsoCheckout is a sibling repository a validate job's brief wants
+// fetched read-only at its own pinned candidate sha, into a directory
+// beside the job's own workspace, never through the session: a
+// validation that checks its partner repository's state at the same
+// candidate names it this way rather than as a read_repos entry, which
+// names a repository the session itself may fetch, on no pin.
+type AlsoCheckout struct {
+	Repo string `json:"repo"`
+	SHA  string `json:"sha"`
 }
 
 // PushRule is one ref a push may touch: an exact ref or a prefix

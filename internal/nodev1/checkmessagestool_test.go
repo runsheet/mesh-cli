@@ -54,7 +54,7 @@ func TestCheckMessagesToolForOtherHarness(t *testing.T) {
 	mb.msgGate = msgGate
 
 	b := &meshapi.Brief{JobID: "job-1", LeaseID: "l1", LeaseN: 1, NodeTools: []string{nodetools.CheckMessagesTool}}
-	tools, _ := r.nodeTools(b, nil, "", nil, nil, mb, nil, nil, leaseClock{ctx: context.Background()}, nil, nil, nil)
+	tools, _ := r.nodeTools(b, nil, "", nil, nil, mb, nil, nil, leaseClock{ctx: context.Background()}, nil, nil, nil, nil)
 	checkMessages := toolNamed(t, tools, nodetools.CheckMessagesTool)
 
 	queuedAt := time.Now().Add(-2 * time.Second)
@@ -135,7 +135,7 @@ func TestNudgeTaggedAsAdvisoryInMailbox(t *testing.T) {
 	mb.msgGate = msgGate
 
 	b := &meshapi.Brief{JobID: "job-1", LeaseID: "l2", LeaseN: 1, NodeTools: []string{nodetools.CheckMessagesTool}}
-	tools, _ := r.nodeTools(b, nil, "", nil, nil, mb, nil, nil, leaseClock{ctx: context.Background()}, nil, nil, nil)
+	tools, _ := r.nodeTools(b, nil, "", nil, nil, mb, nil, nil, leaseClock{ctx: context.Background()}, nil, nil, nil, nil)
 	checkMessages := toolNamed(t, tools, nodetools.CheckMessagesTool)
 
 	drainTurn := func() string {

@@ -570,7 +570,7 @@ func (r *Runtime) adoptedTools(ctx context.Context, b *meshapi.Brief, workspace 
 	// reattached (adoptLanes holds their room alone), so a run after
 	// adoption is the lease's base pod's.
 	suites := r.suiteRunner(b, PodName(b.LeaseID))
-	tools, rec := r.nodeTools(&served, grant, workspace, tokens, escalate.New(b.Harness.Model), mb, suites, pusher, leaseClock{ctx: ctx, began: time.Now(), budget: r.suiteBudget(&served, workspace)}, nil, nil, nil)
+	tools, rec := r.nodeTools(&served, grant, workspace, tokens, escalate.New(b.Harness.Model), mb, suites, pusher, leaseClock{ctx: ctx, began: time.Now(), budget: r.suiteBudget(&served, workspace)}, nil, nil, nil, alsoCheckoutEnv(b, filepath.Dir(workspace)))
 	tools = append(tools, r.endTools(&served, fin, hb, mb)...)
 	if sl, err := slotsOf(b); err == nil {
 		tools = sl.nodeTools(tools)
