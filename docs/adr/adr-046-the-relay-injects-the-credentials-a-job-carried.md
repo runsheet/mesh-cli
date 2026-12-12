@@ -707,3 +707,22 @@ stdin, never its argv.
 certificate or keychain password with an embedded newline, carriage
 return or NUL byte and checks the lease is handed back `product`,
 naming the refused ref, before the keychain is ever created.
+
+## Amendment 2026-12-13: AWS's documentation key ids pass the shape scan
+
+The 2026-11-02 amendment refused any AWS access key id, AWS's own
+documentation ids among them. Those end in `EXAMPLE`, and test fixtures in
+every tenant carry them, so a build or evaluate that read one was handed
+back cannot_run: runsheet#8606 fifteen times on 12 Dec, and the goal for
+this fix could not be built by a node at all.
+
+- **An id ending in `EXAMPLE` is not a secret.** `egress.FindKnownSecret`
+  reads each AWS-shaped match and passes one whose twenty characters end
+  `EXAMPLE`; any other id is refused as before, and a body carrying both is
+  refused. This matches runsheet's own `internal/secretscan`, which already
+  passed them. Go's regexp has no lookahead, so the check reads each match
+  rather than the pattern.
+- **Tests never hold a whole id.** Every id in this repository's tests is
+  built from parts: an agent that reads a test file sends it through this
+  scan. `TestFindKnownSecret` carries the documentation id, a made-up one,
+  and both in one body.
