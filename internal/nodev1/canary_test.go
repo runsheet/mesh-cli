@@ -326,7 +326,7 @@ func (s *secretSeenSink) hear(kind, host string) {
 // onExposed callback stay untouched throughout (mesh-specs gap 28 item
 // 5's amendment).
 func TestSecretSeen(t *testing.T) {
-	const aws = "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE"
+	const aws = "AWS_ACCESS_KEY_ID=" + "AK" + "IA" + "QWERTYUIOPASDFGH"
 
 	t.Run("an MCP or vendor API call's body", func(t *testing.T) {
 		v := valuesWith(t)

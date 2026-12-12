@@ -55,11 +55,38 @@ var knownSecretShapes = []struct {
 // with none of those shapes is a clean miss, "", false.
 func FindKnownSecret(b []byte) (string, bool) {
 	for _, s := range knownSecretShapes {
+		if s.label == SecretAWSAccessKeyID {
+			if awsKeyIDIn(s.re, b) {
+				return s.label, true
+			}
+			continue
+		}
 		if s.re.Match(b) {
 			return s.label, true
 		}
 	}
 	return "", false
+}
+
+// awsKeyIDIn says b holds an AWS access key id that is not a
+// documentation one. AWS's documentation ids end in EXAMPLE, and test
+// fixtures across every tenant carry AWS's own; refusing them stopped
+// every build and evaluate that read such a fixture (runsheet#8606,
+// 2026-12-12) while runsheet's own secret scan already passed them.
+// Go's regexp has no lookahead, so each match is read for its id.
+func awsKeyIDIn(re *regexp.Regexp, b []byte) bool {
+	for _, m := range re.FindAllIndex(b, -1) {
+		// the match carries the character before the id and, unless
+		// the input ended, the one after it
+		id := b[m[0]+1 : m[1]]
+		if len(id) > 20 {
+			id = id[:20]
+		}
+		if !strings.HasSuffix(string(id), "EXAMPLE") {
+			return true
+		}
+	}
+	return false
 }
 
 // IsKnownSecretLabel says label is one of FindKnownSecret's, never a
