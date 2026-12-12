@@ -52,7 +52,7 @@ import (
 // sessionRef, set, answers the lease's own live session ref (its
 // harness SessionID, captured off the session's own event stream) at
 // call time, for the checkpoint push posts after each push it makes.
-func (r *Runtime) nodeTools(b *meshapi.Brief, grant *gitrelay.Grant, workspace string, tokens *sessionTokens, ladder *escalate.Ladder, mb *Mailbox, suites nodetools.SuiteRunner, pusher nodetools.Pusher, clock leaseClock, tb *timeBudget, tainted func() bool, sessionRef func() string) ([]mcptool.Tool, *nodetools.Recorder) {
+func (r *Runtime) nodeTools(b *meshapi.Brief, grant *gitrelay.Grant, workspace string, tokens *sessionTokens, ladder *escalate.Ladder, mb *Mailbox, suites nodetools.SuiteRunner, pusher nodetools.Pusher, clock leaseClock, tb *timeBudget, tainted func() bool, sessionRef func() string, alsoEnv []string) ([]mcptool.Tool, *nodetools.Recorder) {
 	if len(b.NodeTools) == 0 {
 		return nil, nil
 	}
@@ -71,7 +71,7 @@ func (r *Runtime) nodeTools(b *meshapi.Brief, grant *gitrelay.Grant, workspace s
 	// registry, whichever order the kind names them in.
 	var rs *nodetools.RunSuite
 	if slices.Contains(b.NodeTools, nodetools.RunSuiteTool) {
-		rs = &nodetools.RunSuite{Workspace: workspace, Recorder: rec, Run: suites,
+		rs = &nodetools.RunSuite{Workspace: workspace, Recorder: rec, Run: suites, Env: alsoEnv,
 			OnHost: suites == nil && r.hostSuites(), Escalate: escalateOn(ladder, mb, escalate.OnRed),
 			Wait: r.SuiteWait, Context: clock.ctx, Began: clock.began, Budget: suiteRunBudget(clock.budget), OnFinished: clock.answers.addFunc(), OnCoverage: clock.coverage.set,
 			OnActivity: func(what string) { r.stepProgress(b.LeaseID, nodetools.RunSuiteTool+": "+what) },
