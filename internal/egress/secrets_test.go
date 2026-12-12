@@ -5,6 +5,14 @@ import (
 	"testing"
 )
 
+// Every AWS key id here is built from parts, so no whole id sits in
+// this file: an agent that reads it sends it through this very scan.
+var (
+	madeUpKeyID    = "AK" + "IA" + "QWERTYUIOPASDFGH"
+	madeUpSTSKeyID = "AS" + "IA" + "QWERTYUIOPASDFGH"
+	docKeyID       = "AK" + "IA" + "IOSFODNN7" + "EXAMPLE"
+)
+
 func TestFindKnownSecret(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -14,7 +22,7 @@ func TestFindKnownSecret(t *testing.T) {
 	}{
 		{
 			name:  "aws access key id",
-			body:  "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\nAWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+			body:  "AWS_ACCESS_KEY_ID=" + madeUpKeyID + "\nAWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
 			label: SecretAWSAccessKeyID,
 			found: true,
 		},
@@ -32,13 +40,13 @@ func TestFindKnownSecret(t *testing.T) {
 		},
 		{
 			name:  "aws access key id in json",
-			body:  `{"accessKeyId":"ASIAIOSFODNN7EXAMPLE","secretAccessKey":"x"}`,
+			body:  `{"accessKeyId":"` + madeUpSTSKeyID + `","secretAccessKey":"x"}`,
 			label: SecretAWSAccessKeyID,
 			found: true,
 		},
 		{
 			name:  "aws access key id in a sigv4 credential",
-			body:  "Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20150830/us-east-1/s3/aws4_request",
+			body:  "Authorization: AWS4-HMAC-SHA256 Credential=" + madeUpKeyID + "/20150830/us-east-1/s3/aws4_request",
 			label: SecretAWSAccessKeyID,
 			found: true,
 		},
@@ -53,6 +61,22 @@ func TestFindKnownSecret(t *testing.T) {
 			name:  "the shape at a base64 run's start, the run going on",
 			body:  `"ABIAEMAUABQAFAAUABQAFAAUABQA=="`,
 			found: false,
+		},
+		{
+			name:  "aws's documentation key id",
+			body:  "AWS_ACCESS_KEY_ID=" + docKeyID + "\n",
+			found: false,
+		},
+		{
+			name:  "aws's documentation key id at the input's end",
+			body:  `{"note":"x"} ` + docKeyID,
+			found: false,
+		},
+		{
+			name:  "a documentation key id beside a real-shaped one",
+			body:  "a=" + docKeyID + " b=" + madeUpKeyID + "\n",
+			label: SecretAWSAccessKeyID,
+			found: true,
 		},
 		{
 			name:  "clean miss",

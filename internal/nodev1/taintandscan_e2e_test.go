@@ -134,7 +134,7 @@ func TestTaintAndSecretScan(t *testing.T) {
 	})
 
 	t.Run("secret-bearing lease", func(t *testing.T) {
-		const awsKey = "AKIAIOSFODNN7EXAMPLE"
+		const awsKey = "AK" + "IA" + "QWERTYUIOPASDFGH" // built from parts, and not a documentation id (those end EXAMPLE and pass)
 
 		sess := &stubSession{calls: []string{"conform/submit"}, result: SessionResult{SessionID: "sess-secret"}}
 		sess.inspect = func(spec SessionSpec) {
