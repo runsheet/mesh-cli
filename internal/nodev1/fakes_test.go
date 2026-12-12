@@ -322,6 +322,20 @@ type fakeGitHub struct {
 	bare string
 	mu   sync.Mutex
 	auth []string
+	// reqs is auth, but with the request's own path beside it, so a
+	// test with more than one repository served (addRepo) can tell
+	// which repo's fetch used which Authorization (authsForRepo).
+	reqs []authedRequest
+	// gitBin, homeRoot and servedRoot are addRepo's own: the git binary
+	// newFakeGitHub found, the HOME its git commands run with, and the
+	// root git-http-backend serves every repository under.
+	gitBin, homeRoot, servedRoot string
+}
+
+// authedRequest is one request fakeGitHub served, its own path and
+// Authorization header.
+type authedRequest struct {
+	path, auth string
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -361,15 +375,62 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	git(seed, "add", ".")
 	git(seed, "commit", "-qm", "one")
 	git(seed, "push", "-q", bare, "main")
-	g := &fakeGitHub{head: git(seed, "rev-parse", "HEAD"), bare: bare}
+	g := &fakeGitHub{head: git(seed, "rev-parse", "HEAD"), bare: bare, gitBin: gitBin, homeRoot: root, servedRoot: served}
 	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		g.auth = append(g.auth, r.Header.Get("Authorization"))
+		g.reqs = append(g.reqs, authedRequest{path: r.URL.Path, auth: r.Header.Get("Authorization")})
 		g.mu.Unlock()
 		(&cgi.Handler{Path: backend, Env: []string{"GIT_PROJECT_ROOT=" + served, "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=x-access-token"}}).ServeHTTP(w, r)
 	}))
 	t.Cleanup(g.srv.Close)
 	return g
+}
+
+// addRepo makes a second bare repository, repo (e.g. "runsheet/runsheet"),
+// under the same served root, with one commit of its own, and answers
+// its head sha: a test of also_checkout, whose brief's repo differs
+// from the job's own fixture, fetches this one through the relay's
+// read_repos mechanism instead.
+func (g *fakeGitHub) addRepo(t *testing.T, repo string) string {
+	t.Helper()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(g.gitBin, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "HOME="+g.homeRoot,
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@x", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@x")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	bare := filepath.Join(g.servedRoot, repo+".git")
+	os.MkdirAll(filepath.Dir(bare), 0o755)
+	git(g.servedRoot, "init", "-q", "--bare", "-b", "main", bare)
+	seed := t.TempDir()
+	git(seed, "init", "-q", "-b", "main", seed)
+	os.WriteFile(filepath.Join(seed, "README.md"), []byte("the partner\n"), 0o644)
+	git(seed, "add", ".")
+	git(seed, "commit", "-qm", "one")
+	git(seed, "push", "-q", bare, "main")
+	return git(seed, "rev-parse", "HEAD")
+}
+
+// authsForRepo are the Authorization headers of every request whose
+// path names repo, in order.
+func (g *fakeGitHub) authsForRepo(repo string) []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []string
+	prefix := "/" + repo + ".git"
+	for _, e := range g.reqs {
+		if strings.HasPrefix(e.path, prefix) {
+			out = append(out, e.auth)
+		}
+	}
+	return out
 }
 
 // ref is the sha ref names in the fixture, "" when it names none.

@@ -258,6 +258,12 @@ type RunSuite struct {
 	// Logf hears what the node's log should: the suites it inferred for
 	// a checkout with no validate.yml (ADR-053). Nil logs nothing.
 	Logf func(format string, args ...any)
+	// Env is added to every run's own environment, ahead of its
+	// selection's (SelectionEnv): a lease's own standing facts a suite's
+	// command may read, never a per-call selection — an also_checkout
+	// entry's sibling directory (nodev1's alsoCheckoutEnv), named
+	// <PRODUCT>_ALSO_<REPO>_DIR, is carried this way. Nil adds none.
+	Env []string
 
 	// Results is the brief's results location (meshapi.Brief.Results):
 	// when it names an UploadURL, a run's complete raw output goes there
@@ -1096,7 +1102,8 @@ func (s *RunSuite) execute(r *suiteRun, run SuiteRunner, steps []validate.Step, 
 	var results []validate.StepResult
 	var runErr error
 	if deadline.IsZero() || start.Before(deadline) {
-		results, runErr = withBuiltins(run, failFast)(ctx, s.Workspace, steps, SelectionEnv(sel))
+		env := append(append([]string(nil), s.Env...), SelectionEnv(sel)...)
+		results, runErr = withBuiltins(run, failFast)(ctx, s.Workspace, steps, env)
 	}
 	ended := time.Now()
 	// out of time: the budget's deadline stopped a run that had not

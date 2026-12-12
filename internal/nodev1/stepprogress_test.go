@@ -73,7 +73,7 @@ func stepRig(t *testing.T, clock *fakeClock, cmd func(rt *Runtime) validate.Runn
 		return validate.Run(ctx, steps, cmd(rt), validate.Options{Dir: workspace, ContinueOnFailure: true})
 	}
 	b := &meshapi.Brief{JobID: "job-1", LeaseID: "lease-1", LeaseN: 1, NodeTools: []string{nodetools.RunSuiteTool}}
-	tools, rec := rt.nodeTools(b, nil, dir, nil, nil, nil, suites, nil, leaseClock{ctx: context.Background(), began: clock.now()}, nil, nil, nil)
+	tools, rec := rt.nodeTools(b, nil, dir, nil, nil, nil, suites, nil, leaseClock{ctx: context.Background(), began: clock.now()}, nil, nil, nil, nil)
 	if len(tools) != 1 {
 		t.Fatalf("%d node tools, want run_suite", len(tools))
 	}

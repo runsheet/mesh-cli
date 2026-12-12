@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -334,6 +335,7 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 	// pushHeads are where the job found its push_to, which a leased push
 	// replaces from (gitrelay/lease.go)
 	var pushHeads map[string]string
+	var alsoResults []alsoCheckoutResult
 	if b.Git != nil && b.Git.Repo != "" {
 		policy := policyOf(b.Git)
 		if r.sidecarMode() {
@@ -341,6 +343,15 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 			// relay sidecar: the node's own grant, for the checkout and
 			// apply_onto, only reads the job's repository
 			policy.Access, policy.Push, policy.ReadRepos = gitrelay.Read, nil, nil
+		}
+		// also_checkout's fetches are the node's own, never the
+		// session's: they reach their repositories through this grant
+		// whichever mode the lease runs in, so they are never dropped by
+		// the sidecar-mode zeroing above
+		for _, ac := range alsoCheckoutRepos(b) {
+			if !slices.Contains(policy.ReadRepos, ac.Repo) {
+				policy.ReadRepos = append(policy.ReadRepos, ac.Repo)
+			}
 		}
 		// a checkout that failed because its git token was not minted is
 		// credential_timeout, not the checkout's own failure
@@ -445,6 +456,17 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 		// values (canary.go), when its access carries any
 		if vals != nil && carriesCredentials(b) {
 			grant.SetScan(vals.Scan)
+		}
+		// also_checkout's own partner repositories, each fetched at its
+		// own pinned sha into a sibling directory of workspace, read-only
+		// on a token minted for that repository alone (alsocheckout.go);
+		// a token not minted is the same credential_timeout a failed
+		// checkout is
+		if alsoResults, err = fetchAlsoCheckout(ctx, grant, b, dir, r.logf); err != nil {
+			return outcome{err: fmt.Errorf("also_checkout: %w", err), cause: context.Cause(ctx)}
+		}
+		for _, res := range alsoResults {
+			r.keepAccess(b.LeaseID, alsoCheckoutAccess(res))
 		}
 	}
 	r.setPushHeads(b.LeaseID, pushHeads)
@@ -601,7 +623,7 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 		toolLadder = nil
 	}
 	liveSession := &sessionRefNote{}
-	tools, rec := r.nodeTools(b, grant, workspace, tokens, toolLadder, mb, suites, pusher, clock, tb, tnt.Tainted, liveSession.get)
+	tools, rec := r.nodeTools(b, grant, workspace, tokens, toolLadder, mb, suites, pusher, clock, tb, tnt.Tainted, liveSession.get, alsoCheckoutEnv(b, dir))
 	if lp != nil {
 		// a required service dying mid-lease names itself and stops
 		// the lease's own open suite lanes, never the lease (watchPod,
