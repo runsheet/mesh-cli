@@ -130,6 +130,24 @@ func alsoCheckoutEnv(b *meshapi.Brief, leaseDir string) []string {
 	return env
 }
 
+// alsoCheckoutDirs is every also_checkout entry's own sibling directory
+// (alsoCheckoutDir) alone, with no env var attached: what a sandboxed
+// suite step mounts read-only beside its workspace (podsuites.go), so
+// the env var alsoCheckoutEnv already carries into that step's own
+// environment resolves inside its container exactly as it does on the
+// host. Nil for a brief with no also_checkout, same as alsoCheckoutEnv.
+func alsoCheckoutDirs(b *meshapi.Brief, leaseDir string) []string {
+	entries := alsoCheckoutRepos(b)
+	if len(entries) == 0 {
+		return nil
+	}
+	dirs := make([]string, 0, len(entries))
+	for _, ac := range entries {
+		dirs = append(dirs, alsoCheckoutDir(leaseDir, ac.Repo))
+	}
+	return dirs
+}
+
 // alsoCheckoutAccess is one also_checkout entry's own AccessRecord: a
 // plain fetch's relay Event carries no ref or sha (only a push's does),
 // so the sha this landed the sibling directory on is recorded

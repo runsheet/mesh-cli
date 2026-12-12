@@ -100,6 +100,23 @@ nor watched the git token as gap 28 does an injected value.
 - Fetching a Bitbucket head by sha needs the host to serve the sha. A
   brief that names the member's branch avoids relying on it.
 
+## Amendment 2026-12-12: also_checkout's sibling directory reaches a sandboxed step too
+
+A validate job's brief may name `also_checkout` partner repositories
+(`internal/nodev1/alsocheckout.go`): the node fetches each at its own
+pinned sha into a sibling directory beside the job's own workspace,
+through this ADR's own relay grant — the fetch is the node's own, never
+the session's, so it rides whichever code host the repository's own
+vendor and base_url name, exactly as the job's own checkout does — and
+names that directory to every suite run by its own
+`<PRODUCT>_ALSO_<REPO>_DIR` env var (`RunSuite.Env`). A sandboxed
+(`podSuites`, `internal/nodev1/podsuites.go`) container step now
+receives that directory the same way a host-process suite run always
+has: mounted read-only at its own host path, beside the workspace
+mount, so the env var it already carries resolves inside the
+container exactly as it does on the host, and the step sees no other
+host path.
+
 ## Gap 29 proven, node half, over GitLab and Bitbucket
 
 2026-11-02. `internal/nodev1/codehost_test.go`'s

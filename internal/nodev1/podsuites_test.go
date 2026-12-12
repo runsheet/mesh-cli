@@ -91,6 +91,58 @@ func TestRunSuiteRunsInTheLeasesPodOnASandboxedNode(t *testing.T) {
 	}
 }
 
+// On a sandboxed node a lease whose brief names also_checkout mounts
+// each partner repository's sibling directory read-only into every
+// suite step, beside the workspace, at the same path its own env var
+// (RUNSHEET_ALSO_<REPO>_DIR, alsoCheckoutEnv) already names: the step's
+// container can resolve that path to the checkout its env var names,
+// and sees no other host path.
+func TestRunSuiteMountsAlsoCheckoutReadOnlyInTheLeasesPod(t *testing.T) {
+	var text string
+	var refused bool
+	g, sb := actorRig(t, suiteSession(t, filepath.Join(t.TempDir(), "ran-on-the-host"), &text, &refused))
+	g.rt.PodImage = "mesh-pod:test"
+	lib := g.github.addRepo(t, "acme/lib")
+	job := g.offer(t, func(b *meshapi.Brief) {
+		b.NodeTools = []string{nodetools.RunSuiteTool}
+		b.Pods = []json.RawMessage{json.RawMessage(`{"name":"db","image":"postgres:17"}`)}
+		b.Git.AlsoCheckout = []meshapi.AlsoCheckout{{Repo: "acme/lib", SHA: lib}}
+	})
+	run(t, g, context.Background())
+	if refused {
+		t.Fatalf("run_suite refused: %s", text)
+	}
+	steps := suiteAgents(sb)
+	if len(steps) != 1 {
+		t.Fatalf("the pod ran %d suite steps, want 1: %+v", len(steps), sb.AgentSpecs())
+	}
+	st := steps[0]
+	if len(st.Mounts) != 2 {
+		t.Fatalf("the suite step's mounts %+v, want the workspace and one also_checkout mount", st.Mounts)
+	}
+	if st.Mounts[0].Source != st.Workdir || st.Mounts[0].Target != st.Workdir {
+		t.Fatalf("the workspace mount %+v", st.Mounts[0])
+	}
+	also := st.Mounts[1]
+	if also.Source == "" || also.Source != also.Target || !also.ReadOnly {
+		t.Fatalf("the also_checkout mount %+v, want a read-only mount at its own host path", also)
+	}
+	leaseDir := g.rt.leaseDir(g.fake.LeaseOf(job))
+	wantDir := alsoCheckoutDir(leaseDir, "acme/lib")
+	if also.Source != wantDir {
+		t.Fatalf("the also_checkout mount is %q, want %q", also.Source, wantDir)
+	}
+	var env string
+	for _, kv := range st.Env {
+		if strings.HasPrefix(kv, "CONFORM_ALSO_LIB_DIR=") {
+			env = strings.TrimPrefix(kv, "CONFORM_ALSO_LIB_DIR=")
+		}
+	}
+	if env != wantDir {
+		t.Fatalf("the step's env names CONFORM_ALSO_LIB_DIR=%q, want %q (the mounted dir)", env, wantDir)
+	}
+}
+
 // On a sandboxed node a lease with no pod has nowhere to run its suites:
 // the lease is handed back tool_unavailable before its session runs
 // (mesh-specs gap 14), even with HostSuites set, and nothing runs on the
