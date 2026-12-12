@@ -150,3 +150,51 @@ func TestAValidateLeaseFetchesAlsoCheckoutIntoASiblingDirReadOnly(t *testing.T) 
 		t.Fatalf("the push with the also_checkout token was not refused:\n%s", push)
 	}
 }
+
+// A validate lease whose brief's also_checkout names a sha the partner
+// repository does not have: the fetch fails before anything of the
+// lease's own suites is ever opened, and the lease is handed back
+// cannot_run, naming the repository and the missing sha, never run to a
+// session or a suite.
+func TestAnAlsoCheckoutShaThatCannotBeFetchedFailsCannotRunBeforeAnySuite(t *testing.T) {
+	sess := &stubSession{result: SessionResult{SessionID: "sess-unused"}}
+	g := newRig(t, sess)
+	g.rt.HostSuites = true
+
+	g.github.addRepo(t, "acme/lib")
+	missing := "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+	cfg := "suites:\n  - name: a\n    kind: lint\n    command: \"true\"\n"
+	newHead := seedOnBranch(t, g.github.bare, g.github.head, map[string]string{".runsheet/validate.yml": cfg}, "main")
+
+	job := g.offer(t, func(b *meshapi.Brief) {
+		b.Kind = "conform/validate"
+		b.Subject = meshapi.Subject{Type: "candidate", ID: "batch-1"}
+		b.NodeTools = []string{nodetools.RunSuiteTool, "progress", "hand_back"}
+		b.Code.BaseSHA = newHead
+		b.Git.AlsoCheckout = []meshapi.AlsoCheckout{{Repo: "acme/lib", SHA: missing}}
+	})
+	if err := run(t, g, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	lease := g.fake.LeaseOf(job)
+	if g.fake.Ended(lease) != "hand-back" {
+		t.Fatalf("lease %s ended %q; finishes %+v, fails %+v", lease, g.fake.Ended(lease), g.fake.Calls("finish"), g.fake.Calls("fail"))
+	}
+	calls := g.fake.Calls("hand-back")
+	if len(calls) != 1 {
+		t.Fatalf("hand-backs %+v", calls)
+	}
+	var hb meshapi.HandBackRequest
+	if err := json.Unmarshal(calls[0].Body, &hb); err != nil {
+		t.Fatal(err)
+	}
+	if hb.Cause != meshapi.CauseCannotRun {
+		t.Fatalf("cause %q, want %q (reason %q)", hb.Cause, meshapi.CauseCannotRun, hb.Reason)
+	}
+	if !strings.Contains(hb.Reason, "acme/lib") || !strings.Contains(hb.Reason, missing) {
+		t.Fatalf("the reason %q names neither the repo nor the missing sha", hb.Reason)
+	}
+	if n := len(sess.specsSoFar()); n != 0 {
+		t.Fatalf("the session ran (%d specs); the checkout should have failed first", n)
+	}
+}

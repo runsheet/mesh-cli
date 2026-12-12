@@ -118,3 +118,19 @@ further leased push naming a now-stale commit is refused naming the
 branch's actual position, never overwriting it. Together with
 `TestAJobsGitReachesTheCodeHostItsBriefNames`, gap 29's node half is
 proven over GitLab and Bitbucket, not only GitHub.
+
+## A sha also_checkout cannot fetch fails cannot_run, before any suite
+
+2026-12-12. An also_checkout entry's own fetch (`internal/nodev1/alsocheckout.go`'s
+`fetchAlsoCheckout`) runs through this same relay, before the lease's
+pod, sessionproxy or session is ever opened (`lease.go`'s `work`). A
+sha the partner repository does not have — a typo in the brief, or a
+commit squashed, rebased or force-pushed away since the brief was
+built — fails there too, and the git fetch's own error already names
+the repository and the missing sha (`also_checkout <repo>: fetching
+<sha>: …`). With no credential or tool cause on it, the node's own
+fallback (`infrastructureCause`, `causes.go`) hands the lease back
+`cannot_run`: the job keeps its place, offered again, and nothing of
+the lease's suites — run_suite, or the session that would have called
+it — is ever opened or recorded as having started. Proven by
+`TestAnAlsoCheckoutShaThatCannotBeFetchedFailsCannotRunBeforeAnySuite`.
