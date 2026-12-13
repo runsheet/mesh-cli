@@ -15,6 +15,11 @@ import (
 // a run_suite run that is still going — a sharded step's one shard, or
 // a step with no shards — cancelling that lane's command and tearing
 // down its pod, while the run's other lanes go on. ADR-049's stop_suite.
+// A run from before a node swap, reloaded from RunSuite.Dir rather
+// than held in memory (runsuite.go's find), answers the same way a
+// run already ended does on the RunSuite that ran it: its lanes are
+// gone, so stop_suite for it refuses with "no lane", never "no run on
+// this lease".
 const StopSuiteTool = "stop_suite"
 
 // StopSuite is one lease's stop_suite tool, sharing the lease's

@@ -102,6 +102,16 @@ func (r *Runtime) writeHandoff(id string, l *running) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	if rs := l.runSuite; rs != nil {
+		// l.runSuite directly, never runSuiteFor: Upgrade already holds
+		// r.mu around this whole call, and runSuiteFor re-locks it.
+		// Never waits for a run still going, and never ends one: a
+		// finished run persists now, a still-going one the moment it
+		// ends (RunSuite.Dir being set from here on), so the lease's
+		// run_suite and stop_suite survive the swap right along with
+		// its brief, push heads and turn ledger, below.
+		rs.PersistTo(dir)
+	}
 	tmp := filepath.Join(dir, handoffFile+".tmp")
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err

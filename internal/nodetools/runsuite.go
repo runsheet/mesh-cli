@@ -303,6 +303,20 @@ type RunSuite struct {
 	// heard: Logf says why it was skipped.
 	OnCoverage func(content string)
 
+	// Dir is the lease's own directory (nodev1's leaseDir), distinct
+	// from Workspace (the checkout a run's steps run in): once set, a
+	// finished run's record is written there, and a run id not held in
+	// memory is loaded from there (find) rather than answered "no run
+	// on this lease". PersistTo sets it and writes every run already
+	// finished at that point; a run still going when it is called
+	// persists itself the same way the moment it ends. A fresh
+	// RunSuite a node swap's new process builds against the same
+	// directory (ADR-044's hand-off) so answers run_suite and
+	// stop_suite for a run from before it the identical bytes the
+	// RunSuite that ran it served. Empty keeps every run in memory
+	// alone, as before.
+	Dir string
+
 	mu   sync.Mutex
 	runs map[string]*suiteRun
 	n    int
@@ -771,6 +785,7 @@ func (s *RunSuite) call(ctx context.Context, args map[string]any) (string, error
 	go func() {
 		defer close(r.done)
 		r.answer, r.err = s.execute(r, run, steps, sel, failFast, profile)
+		s.persist(r)
 		if s.OnFinished != nil && r.err == nil {
 			s.OnFinished(r.answer)
 		}
@@ -972,11 +987,27 @@ func (s *RunSuite) startLocked(steps []validate.Step, sel *Selection) *suiteRun 
 	return r
 }
 
-// find is the run id names, nil when this lease has none by that id.
+// find is the run id names, nil when this lease has none by that id:
+// in memory, or, with Dir set, as persist wrote it — loaded once and
+// kept in memory from then on, like any other run.
 func (s *RunSuite) find(id string) *suiteRun {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.runs[id]
+	if r, ok := s.runs[id]; ok {
+		return r
+	}
+	if s.Dir == "" {
+		return nil
+	}
+	r := loadRun(s.Dir, id)
+	if r == nil {
+		return nil
+	}
+	if s.runs == nil {
+		s.runs = map[string]*suiteRun{}
+	}
+	s.runs[id] = r
+	return r
 }
 
 // poll waits up to wait for the run id names.
@@ -1029,6 +1060,114 @@ func (s *RunSuite) delivered(r *suiteRun) (string, error) {
 	r.delivered = true
 	s.mu.Unlock()
 	return r.answer, r.err
+}
+
+// PersistTo sets Dir, and writes every run already finished at this
+// point there at once: nodev1's Upgrade (handoff.go) calls this right
+// before it writes the lease's own hand-off file, so a run that ended
+// before the swap -- answered to a call already, or not -- still
+// answers run_suite and stop_suite for its run_id the same way once a
+// fresh RunSuite the new process builds reloads it (find). A run
+// still going when this is called is not written here; Dir being set
+// now means it persists itself, the same way, the moment it ends
+// (the call() goroutine). PersistTo never waits for a run to end, and
+// never ends one itself.
+func (s *RunSuite) PersistTo(dir string) {
+	s.mu.Lock()
+	s.Dir = dir
+	var done []*suiteRun
+	for _, r := range s.runs {
+		if r.ended() {
+			done = append(done, r)
+		}
+	}
+	s.mu.Unlock()
+	for _, r := range done {
+		s.persist(r)
+	}
+}
+
+// persistedRun is a finished run's own record under RunSuite.Dir: what
+// loadRun reads back for a run id find does not hold in memory, so a
+// fresh RunSuite built against the same directory after a node swap
+// answers run_suite and stop_suite for it exactly as the RunSuite that
+// ran it would (ADR-044's hand-off, "an adopted lease serves run_suite
+// and stop_suite again").
+type persistedRun struct {
+	ID      string     `json:"id"`
+	Suites  []string   `json:"suites"`
+	Sel     *Selection `json:"selection,omitempty"`
+	Started time.Time  `json:"started"`
+	Answer  string     `json:"answer,omitempty"`
+	Err     string     `json:"err,omitempty"`
+}
+
+// persistPath is where run id's record lives under dir.
+func persistPath(dir, id string) string {
+	return filepath.Join(dir, "run_suite-"+id+".json")
+}
+
+// persist writes r's record under s.Dir, atomically, a no-op with Dir
+// unset. A write that fails is logged, never fatal: the run's answer
+// already went to whichever call ended it, this is only what a later
+// RunSuite would need to answer the same way again.
+func (s *RunSuite) persist(r *suiteRun) {
+	s.mu.Lock()
+	dir := s.Dir
+	s.mu.Unlock()
+	if dir == "" {
+		return
+	}
+	pr := persistedRun{ID: r.id, Suites: r.suites, Sel: r.sel, Started: r.started, Answer: r.answer}
+	if r.err != nil {
+		pr.Err = r.err.Error()
+	}
+	data, err := json.MarshalIndent(pr, "", "  ")
+	if err != nil {
+		if s.Logf != nil {
+			s.Logf("run_suite: run %s: its record could not be persisted: %v", r.id, err)
+		}
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		if s.Logf != nil {
+			s.Logf("run_suite: run %s: its record directory could not be made: %v", r.id, err)
+		}
+		return
+	}
+	path := persistPath(dir, r.id)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		if s.Logf != nil {
+			s.Logf("run_suite: run %s: its record could not be written: %v", r.id, err)
+		}
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		if s.Logf != nil {
+			s.Logf("run_suite: run %s: its record could not be written: %v", r.id, err)
+		}
+	}
+}
+
+// loadRun is id's persisted record under dir, as an already-ended
+// suiteRun, nil for one not written there (or not readable as one).
+func loadRun(dir, id string) *suiteRun {
+	data, err := os.ReadFile(persistPath(dir, id))
+	if err != nil {
+		return nil
+	}
+	var pr persistedRun
+	if json.Unmarshal(data, &pr) != nil || pr.ID != id {
+		return nil
+	}
+	done := make(chan struct{})
+	close(done)
+	r := &suiteRun{id: pr.ID, suites: pr.Suites, sel: pr.Sel, started: pr.Started, done: done, answer: pr.Answer}
+	if pr.Err != "" {
+		r.err = errors.New(pr.Err)
+	}
+	return r
 }
 
 // deadline is when the lease's budget runs out; zero for none.
