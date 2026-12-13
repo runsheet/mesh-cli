@@ -726,3 +726,53 @@ this fix could not be built by a node at all.
   built from parts: an agent that reads a test file sends it through this
   scan. `TestFindKnownSecret` carries the documentation id, a made-up one,
   and both in one body.
+
+## Amendment 2026-12-13: a secret_seen hand-back names the secret's kind and source, never its value
+
+On the model path a refused call never stayed refused. The 2026-11-02
+amendment refused a model request that carried a well-known secret shape
+and let the session run on, but a model conversation resends its whole
+history on every turn: every later call carried the same shape and was
+refused the same way, until the lease ran out of budget and was handed
+back cannot_run with a reason that said nothing about the secret. The
+operator could not tell what the secret was or where the session read it.
+
+- **The model path stops the session.** When `inspectModel` finds a
+  well-known shape that is not one of the lease's injected values, it still
+  refuses the call `secret_seen` and still files the one `dlp`
+  SecurityReport. It also stops the session through the lease's own stop
+  (`stopOnModelSecret`, the same hook `expose` uses). Only the first
+  sighting is kept. The lease is **handed back** with cause `cannot_run`
+  and is never failed: no injected value crossed, so this is not
+  `credential_exposed`. Mesh has no contracted `secret_seen` cause, and
+  this change adds none. MCP and vendor API calls, git push packs and raw
+  tunnel bodies (`Scan`, `Body`) are unchanged: those refuse the one call
+  and the job runs on.
+- **The reason names the kind and the source.** The hand-back reason reads
+  `secret_seen: the model request carried a <label> from <source>`, for
+  example `secret:aws_access_key_id from the tool Read (/repo/.env)`.
+  `egress.FindKnownSecretMatch` answers the bytes that matched (an AWS id's
+  own twenty characters), and `egress.SourceOf` uses them to locate the
+  match in the request's `messages[].content[]`: first a `tool_result`
+  whose content holds it, joined to its `tool_use` by id, then a
+  `tool_use` whose own input holds it. It names that tool. For a tool
+  that names a file (`Read`, `Edit`, `Write`, `MultiEdit`, `Glob`, `Grep`
+  by `file_path` or `path`, `NotebookEdit` by `notebook_path`), it names
+  the path too. An MCP tool is named as the session called it
+  (`mcp__<server>__<tool>`), so the server is in its name. A match in
+  plain text, or a body that is not a Messages-API request, has no
+  source, and the reason ends at the label.
+- **Never the value.** The matched bytes are used only for the lookup and
+  are never kept, logged or sent. The reason, the log line and the
+  SecurityReport carry only the label and the source. The reason passes
+  through the runtime's redaction as every hand-back reason does.
+
+`TestModelSecretSeenNamesKindAndSourceNotValue` runs a lease end to end
+whose session sends its model a `Read` of `/repo/.env` with an AWS id in
+the result. It checks that the call is refused 403, the lease is handed
+back `cannot_run` and never failed, the reason names
+`secret:aws_access_key_id`, `Read` and `/repo/.env` and does not contain
+the id, and exactly one `dlp` report is filed. `TestSourceOf` covers each
+source shape. `TestSecretSeen`'s model case now expects the session
+stopped with a `secret_seen` error and no exposure.
+`TestTaintAndSecretScan`'s MCP case is unchanged and still finishes.

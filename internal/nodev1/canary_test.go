@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -322,9 +323,11 @@ func (s *secretSeenSink) hear(kind, host string) {
 // the four paths that scan a call: an MCP or vendor API body (Scan), a
 // git push's pack content (also Scan — gitrelay.Grant.SetScan wires the
 // same method), a raw egress request body (Body) and a model request's
-// body (inspectModel). It is never an exposure: exposure() and the
-// onExposed callback stay untouched throughout (mesh-specs gap 28 item
-// 5's amendment).
+// body (inspectModel). It is never an exposure: exposure() stays nil
+// throughout (mesh-specs gap 28 item 5's amendment). The model path
+// alone also stops the session, with a secret_seen error naming the
+// shape, never an exposure and never the value (ADR-046's amendment of
+// 2026-12-13, the model path).
 func TestSecretSeen(t *testing.T) {
 	const aws = "AWS_ACCESS_KEY_ID=" + "AK" + "IA" + "QWERTYUIOPASDFGH"
 
@@ -398,8 +401,23 @@ func TestSecretSeen(t *testing.T) {
 		if len(sink.seen) != 1 || sink.seen[0].kind != egress.SecretAWSAccessKeyID || sink.seen[0].host != "the model" {
 			t.Fatalf("seen %+v", sink.seen)
 		}
-		if e := v.exposure(); e != nil || stopped != nil {
-			t.Fatalf("exposure %+v, stopped %v", e, stopped)
+		if e := v.exposure(); e != nil {
+			t.Fatalf("exposure %+v", e)
+		}
+		var se *modelSecretSeenError
+		if !errors.As(stopped, &se) || se != v.modelSecretSeen() {
+			t.Fatalf("stopped %v, want the lease's own model secret sighting", stopped)
+		}
+		if msg := stopped.Error(); !strings.Contains(msg, egress.CodeSecretSeen) || !strings.Contains(msg, egress.SecretAWSAccessKeyID) || strings.Contains(msg, aws[len("AWS_ACCESS_KEY_ID="):]) {
+			t.Fatalf("stopped with %q, want secret_seen naming the kind and not the value", msg)
+		}
+		// a second sighting neither restops nor replaces the first
+		stopped = nil
+		if err := v.inspectModel([]byte(`{"messages":[{"content":"` + aws + `"}]}`)); err == nil {
+			t.Fatal("the second sighting was not refused")
+		}
+		if stopped != nil || v.modelSecretSeen() != se {
+			t.Fatalf("a second sighting stopped %v, kept %+v", stopped, v.modelSecretSeen())
 		}
 	})
 }
