@@ -69,6 +69,11 @@ type injectedValues struct {
 	// Scan, Body and inspectModel saw that was never one of the lease's
 	// own injected values: refused and reported, never an exposure.
 	reportSecret func(kind, host string)
+	// modelSecret, once one is, is the first well-known secret shape
+	// inspectModel saw in a model request's body: unlike Scan and Body,
+	// seeing one here also stops the session (stopOnModelSecret, below),
+	// since the same conversation would only resend it on its next turn.
+	modelSecret *modelSecretSeenError
 	// rel ends the lease's carried credentials (release.go)
 	rel *releaser
 }
@@ -282,8 +287,9 @@ func (v *injectedValues) exposure() *credentialExposed {
 
 // onSecretSeen has report hear every well-known secret shape Scan, Body
 // and inspectModel refuse that is not one of the lease's own injected
-// values (egress.FindKnownSecret). Unlike onExposed, seeing one never
-// ends the session: report is only ever told, not replayed.
+// values (egress.FindKnownSecret). report is only ever told, not
+// replayed; only inspectModel's sighting also stops the session
+// (stopOnModelSecret).
 func (v *injectedValues) onSecretSeen(report func(kind, host string)) {
 	if v == nil {
 		return
@@ -388,10 +394,63 @@ func (v *injectedValues) canary() sessionproxy.Canary {
 	return v
 }
 
+// modelSecretSeenError is a well-known secret shape inspectModel found
+// in a model request's body, not one of the lease's own injected
+// values: unlike Scan's and Body's calls, a model conversation resends
+// the same content again on its next turn, so refusing the one call
+// alone would only grind the lease to its budget with nothing to show.
+// The session is stopped instead, and the lease handed back with this
+// as its reason, naming the shape and where it came from — never its
+// value (ADR-046, the model path's own amendment).
+type modelSecretSeenError struct {
+	kind, source string
+}
+
+func (e *modelSecretSeenError) Error() string {
+	s := fmt.Sprintf("%s: the model request carried a %s", egress.CodeSecretSeen, e.kind)
+	if e.source != "" {
+		s += " from " + e.source
+	}
+	return s
+}
+
+// stopOnModelSecret records the lease's first model-path secret sighting
+// and stops its session the same way expose does: the first sighting
+// wins, and a stop not yet wired (v.stop set by onExposed, above) runs
+// as soon as it is.
+func (v *injectedValues) stopOnModelSecret(kind, source string) {
+	v.mu.Lock()
+	if v.modelSecret != nil {
+		v.mu.Unlock()
+		return
+	}
+	e := &modelSecretSeenError{kind: kind, source: source}
+	v.modelSecret = e
+	stop := v.stop
+	v.mu.Unlock()
+	v.logf("nodev1: lease %s: %s; the session is stopped", v.lease, e)
+	if stop != nil {
+		stop(e)
+	}
+}
+
+// modelSecretSeen is the lease's first model-path secret sighting, nil
+// when none.
+func (v *injectedValues) modelSecretSeen() *modelSecretSeenError {
+	if v == nil {
+		return nil
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.modelSecret
+}
+
 // inspectModel scans a model request's body, held whole by the relay:
-// for the lease's own injected values, an exposure as before, and for a
-// well-known secret shape that is not one of them
-// (egress.FindKnownSecret), refused and reported instead.
+// for the lease's own injected values, an exposure as before; for a
+// well-known secret shape that is not one of them (egress.FindKnownSecret),
+// reported and the session stopped (stopOnModelSecret, above) with a
+// reason naming the shape and, when SourceOf finds one, the tool call
+// (and the path it named, if any) whose content carried it.
 func (v *injectedValues) inspectModel(body []byte) error {
 	if v == nil {
 		return nil
@@ -400,8 +459,9 @@ func (v *injectedValues) inspectModel(body []byte) error {
 		v.expose(ref, "the model", "a model request's body")
 		return fmt.Errorf("%s: the request carried a credential the relay injects", egress.CodeExposed)
 	}
-	if kind, ok := egress.FindKnownSecret(body); ok {
+	if kind, match, ok := egress.FindKnownSecretMatch(body); ok {
 		v.secretSeen(kind, "the model", "a model request's body")
+		v.stopOnModelSecret(kind, egress.SourceOf(body, match).String())
 		return fmt.Errorf("%s: the request carried a %s", egress.CodeSecretSeen, kind)
 	}
 	return nil

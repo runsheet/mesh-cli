@@ -1,6 +1,9 @@
 package egress
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -9,8 +12,8 @@ import (
 // shapes): a well-known secret's shape — an AWS access key id, a GitHub
 // token or a PEM private key header — never one of the lease's own
 // injected values. Seen in a call, it is refused and reported, never an
-// exposure: no injected value crossed, so the job is not ended over it
-// (CodeSecretSeen, unlike CodeExposed).
+// exposure: no injected value crossed, so the job is never failed over
+// it (CodeSecretSeen, unlike CodeExposed).
 
 // Secret* are FindKnownSecret's labels, one per shape it knows.
 const (
@@ -54,27 +57,39 @@ var knownSecretShapes = []struct {
 // AWS access key id, a GitHub token or a PEM private key header. A body
 // with none of those shapes is a clean miss, "", false.
 func FindKnownSecret(b []byte) (string, bool) {
+	label, _, ok := FindKnownSecretMatch(b)
+	return label, ok
+}
+
+// FindKnownSecretMatch is FindKnownSecret, also answering the bytes that
+// matched: an AWS access key id's own twenty characters (the shape's
+// boundary characters, which are not part of the id, dropped), or
+// another shape's whole match. A caller that needs to say where the
+// secret came from, never what it is, looks for this in a larger
+// structure (SourceOf); FindKnownSecret itself never keeps it.
+func FindKnownSecretMatch(b []byte) (label string, match []byte, ok bool) {
 	for _, s := range knownSecretShapes {
 		if s.label == SecretAWSAccessKeyID {
-			if awsKeyIDIn(s.re, b) {
-				return s.label, true
+			if id, ok := awsKeyIDMatch(s.re, b); ok {
+				return s.label, id, true
 			}
 			continue
 		}
-		if s.re.Match(b) {
-			return s.label, true
+		if m := s.re.FindIndex(b); m != nil {
+			return s.label, b[m[0]:m[1]], true
 		}
 	}
-	return "", false
+	return "", nil, false
 }
 
-// awsKeyIDIn says b holds an AWS access key id that is not a
-// documentation one. AWS's documentation ids end in EXAMPLE, and test
-// fixtures across every tenant carry AWS's own; refusing them stopped
-// every build and evaluate that read such a fixture (runsheet#8606,
-// 2026-12-12) while runsheet's own secret scan already passed them.
-// Go's regexp has no lookahead, so each match is read for its id.
-func awsKeyIDIn(re *regexp.Regexp, b []byte) bool {
+// awsKeyIDMatch answers the AWS access key id b holds that is not a
+// documentation one, if any. AWS's documentation ids end in EXAMPLE, and
+// test fixtures across every tenant carry AWS's own; refusing them
+// stopped every build and evaluate that read such a fixture
+// (runsheet#8606, 2026-12-12) while runsheet's own secret scan already
+// passed them. Go's regexp has no lookahead, so each match is read for
+// its id.
+func awsKeyIDMatch(re *regexp.Regexp, b []byte) ([]byte, bool) {
 	for _, m := range re.FindAllIndex(b, -1) {
 		// the match carries the character before the id and, unless
 		// the input ended, the one after it
@@ -83,14 +98,121 @@ func awsKeyIDIn(re *regexp.Regexp, b []byte) bool {
 			id = id[:20]
 		}
 		if !strings.HasSuffix(string(id), "EXAMPLE") {
-			return true
+			return id, true
 		}
 	}
-	return false
+	return nil, false
 }
 
 // IsKnownSecretLabel says label is one of FindKnownSecret's, never a
 // lease's own injected value's ref (which is never so marked).
 func IsKnownSecretLabel(label string) bool {
 	return strings.HasPrefix(label, "secret:")
+}
+
+// SecretSource is where a known secret shape's match sat inside a model
+// request's own messages: the tool call whose result (or, failing that,
+// whose own input) carried it, and the path one of that tool's known
+// fields named, when it named one.
+type SecretSource struct {
+	Tool string
+	Path string
+}
+
+// String is src named the way a hand-back reason reads it: "" when src
+// is the zero value (the match sat in plain text, or the body did not
+// parse as a messages request).
+func (src SecretSource) String() string {
+	switch {
+	case src.Tool == "":
+		return ""
+	case src.Path != "":
+		return fmt.Sprintf("the tool %s (%s)", src.Tool, src.Path)
+	default:
+		return fmt.Sprintf("the tool %s", src.Tool)
+	}
+}
+
+// pathField is the tool_use input field each read or write tool Claude
+// Code ships names a file in, the same keys stoprules.EditTools reads
+// for its own write tools, with the read-only tools' own added.
+var pathField = map[string]string{
+	"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path",
+	"Read": "file_path", "Glob": "path", "Grep": "path",
+}
+
+// messagesBlock is the one shape this reads out of a Messages-API
+// request's "messages[].content[]": a tool_use's id, name and input, or
+// a tool_result's own tool_use_id and content, whichever it is.
+type messagesBlock struct {
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Input     json.RawMessage `json:"input"`
+	ToolUseID string          `json:"tool_use_id"`
+	Content   json.RawMessage `json:"content"`
+}
+
+// SourceOf is where match sat inside a model request's body b: the
+// tool_use/tool_result pair whose content held it, named by the tool
+// and, when one of that tool's own input fields names a path, that
+// path. The zero SecretSource when none is found — match sat in plain
+// text, or b is not a Messages-API request — never an error: a model
+// relay refuses the call either way, and names no source rather than a
+// wrong one.
+func SourceOf(b, match []byte) SecretSource {
+	if len(match) == 0 {
+		return SecretSource{}
+	}
+	var req struct {
+		Messages []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(b, &req) != nil {
+		return SecretSource{}
+	}
+	uses := map[string]messagesBlock{}
+	var blocks []messagesBlock
+	for _, m := range req.Messages {
+		var cs []messagesBlock
+		if json.Unmarshal(m.Content, &cs) != nil {
+			continue
+		}
+		blocks = append(blocks, cs...)
+		for _, c := range cs {
+			if c.Type == "tool_use" {
+				uses[c.ID] = c
+			}
+		}
+	}
+	for _, c := range blocks {
+		if c.Type == "tool_result" && len(c.Content) > 0 && bytes.Contains(c.Content, match) {
+			if use, ok := uses[c.ToolUseID]; ok {
+				return SecretSource{Tool: use.Name, Path: pathOf(use)}
+			}
+		}
+	}
+	for _, c := range blocks {
+		if c.Type == "tool_use" && bytes.Contains(c.Input, match) {
+			return SecretSource{Tool: c.Name, Path: pathOf(c)}
+		}
+	}
+	return SecretSource{}
+}
+
+// pathOf is the path use's own input names, in the field its tool is
+// known to name one in; "" when its tool names none, or named one that
+// is not a string.
+func pathOf(use messagesBlock) string {
+	field, ok := pathField[use.Name]
+	if !ok {
+		return ""
+	}
+	var in map[string]any
+	if json.Unmarshal(use.Input, &in) != nil {
+		return ""
+	}
+	s, _ := in[field].(string)
+	return s
 }

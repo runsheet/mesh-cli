@@ -888,6 +888,12 @@ func (r *Runtime) work(ctx context.Context, b *meshapi.Brief, mb *Mailbox, a *ac
 	o.counts.Tools = sl.usage(o.counts.Tools)
 	if e := vals.exposure(); e != nil {
 		o.exposed, o.err = e, nil
+	} else if se := vals.modelSecretSeen(); se != nil {
+		// a well-known secret shape in a model request's body: unlike an
+		// exposure, this is not an injected value crossing a boundary, so
+		// the lease is handed back (its generic cannot_run path, below),
+		// never failed (canary.go's stopOnModelSecret).
+		o.err = se
 	} else if ctx.Err() != nil {
 		o.cause = context.Cause(ctx)
 	} else if rs := stoppedBy(sctx); rs != nil {
