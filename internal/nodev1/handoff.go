@@ -162,6 +162,13 @@ func (r *Runtime) followAgentOutput(ctx context.Context, id string, offset int64
 	}
 }
 
+// A run_suite run's own record is not part of the hand-off: it is kept
+// under the lease's directory as the run ends, by run_suite itself
+// (nodetools.RunSuite.Dir, set in tools.go to this lease's leaseDir), so
+// a node a hand-off or an adoption replumbs still answers a repeat
+// run_suite{run_id} or stop_suite for it with the same bytes, with
+// nothing of this file's own shape to carry it.
+
 // Upgrade is the node choosing, per live lease, between a hand-off and a
 // hand-back, the way a self-update would call it before swapping its
 // binary: a lease whose tunnel terminates TLS trusts a CA held only in

@@ -91,6 +91,10 @@ func (s *StopSuite) call(_ context.Context, args map[string]any) (string, error)
 	if s.Runs == nil {
 		return "", errors.New("this lease has no run_suite tool to stop a lane of")
 	}
+	// find also answers a run that ended before this *RunSuite existed —
+	// persisted by the one that ran it, reloaded here after a node swap
+	// (RunSuite.Dir) — so this refusal is a run id truly unknown to the
+	// lease, never one a swap merely forgot.
 	r := s.Runs.find(id)
 	if r == nil {
 		return "", fmt.Errorf("no run %q on this lease: run_suite answers a run's id when it starts one", id)

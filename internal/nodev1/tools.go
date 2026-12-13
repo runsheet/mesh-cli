@@ -68,10 +68,15 @@ func (r *Runtime) nodeTools(b *meshapi.Brief, grant *gitrelay.Grant, workspace s
 	// rs, built ahead of the loop whenever run_suite is named, is the one
 	// RunSuite instance both run_suite and stop_suite share — stop_suite
 	// reaches a run's still-going lanes only through run_suite's own
-	// registry, whichever order the kind names them in.
+	// registry, whichever order the kind names them in. Its Dir is the
+	// lease's own directory, so a run it finishes is still answered, and
+	// still stoppable the ordinary way past its own end, by the RunSuite
+	// nodeTools builds fresh after a node swap replumbs the lease's tools
+	// without ending its own validation (handoff.go; nodetools.RunSuite's
+	// Dir doc).
 	var rs *nodetools.RunSuite
 	if slices.Contains(b.NodeTools, nodetools.RunSuiteTool) {
-		rs = &nodetools.RunSuite{Workspace: workspace, Recorder: rec, Run: suites, Env: alsoEnv,
+		rs = &nodetools.RunSuite{Workspace: workspace, Dir: r.leaseDir(b.LeaseID), Recorder: rec, Run: suites, Env: alsoEnv,
 			OnHost: suites == nil && r.hostSuites(), Escalate: escalateOn(ladder, mb, escalate.OnRed),
 			Wait: r.SuiteWait, Context: clock.ctx, Began: clock.began, Budget: suiteRunBudget(clock.budget), OnFinished: clock.answers.addFunc(), OnCoverage: clock.coverage.set,
 			OnActivity: func(what string) { r.stepProgress(b.LeaseID, nodetools.RunSuiteTool+": "+what) },

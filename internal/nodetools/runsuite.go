@@ -235,6 +235,18 @@ var ErrNoSuiteRunner = errors.New("run_suite cannot run here: the lease has no s
 type RunSuite struct {
 	Workspace string
 	Recorder  *Recorder
+	// Dir is the lease's own directory (nodev1's leaseDir, a sibling of
+	// Workspace, never a path validate.Run or its steps ever read or
+	// write): a run's finished record is kept under it as it ends
+	// (persistRun), so a fresh *RunSuite built against the same Dir —
+	// after a node swap replumbs a lease's tools without stopping its
+	// pod (ADR-044, mesh-cli AGENTS.md "An upgrade does not wait on or
+	// end a validation the node runs") — answers a repeat run_suite
+	// {run_id} or stop_suite call for that run with the same bytes
+	// (loadPersistedRun, through find), rather than "no run on this
+	// lease". Empty keeps today's path: a run lives only in memory, lost
+	// the moment the process that ran it is gone.
+	Dir string
 	// Run runs the steps: the lease's pod's runner on a sandboxed node.
 	// Nil runs them on the host (HostSuites) only with OnHost, and
 	// otherwise refuses (ErrNoSuiteRunner) before reading validate.yml.
@@ -771,6 +783,7 @@ func (s *RunSuite) call(ctx context.Context, args map[string]any) (string, error
 	go func() {
 		defer close(r.done)
 		r.answer, r.err = s.execute(r, run, steps, sel, failFast, profile)
+		s.persist(r)
 		if s.OnFinished != nil && r.err == nil {
 			s.OnFinished(r.answer)
 		}
@@ -972,11 +985,114 @@ func (s *RunSuite) startLocked(steps []validate.Step, sel *Selection) *suiteRun 
 	return r
 }
 
-// find is the run id names, nil when this lease has none by that id.
+// find is the run id names, nil when this lease has none by that id —
+// in memory, or, failing that, as persist left it ended (loadPersisted):
+// a fresh *RunSuite built against the same Dir after a node swap answers
+// a repeat run_suite{run_id} or stop_suite for a run it never itself
+// ran, the way the process that ran it would have.
 func (s *RunSuite) find(id string) *suiteRun {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.runs[id]
+	if r := s.runs[id]; r != nil {
+		return r
+	}
+	r := s.loadPersisted(id)
+	if r == nil {
+		return nil
+	}
+	if s.runs == nil {
+		s.runs = map[string]*suiteRun{}
+	}
+	if already := s.runs[id]; already != nil {
+		// another call reloaded it first, under the same lock: theirs wins
+		return already
+	}
+	s.runs[id] = r
+	return r
+}
+
+// persistedRun is a suiteRun's disk shape (persistRunFile), the run's id
+// and its answer alone: enough for find's reload to answer a repeat
+// run_suite{run_id} or stop_suite with the same bytes the run itself
+// produced, with no pod, lane or live-test state to reconstruct, since
+// none of those outlive the process that ran it.
+type persistedRun struct {
+	ID     string `json:"id"`
+	Answer string `json:"answer,omitempty"`
+	Err    string `json:"err,omitempty"`
+}
+
+// persistRunFile is where r's record is kept under s.Dir, "" when Dir is
+// unset (persistence off).
+func (s *RunSuite) persistRunFile(id string) string {
+	if s.Dir == "" {
+		return ""
+	}
+	return filepath.Join(s.Dir, "runsuite", id+".json")
+}
+
+// persist leaves r's ended record under s.Dir, atomically (tmp then
+// rename, as writeHandoff does), so a later *RunSuite against the same
+// Dir can reload it (loadPersisted). A no-op with Dir unset. A write
+// that fails is logged, never fatal: the call that just ended r already
+// has its answer either way.
+func (s *RunSuite) persist(r *suiteRun) {
+	path := s.persistRunFile(r.id)
+	if path == "" {
+		return
+	}
+	errText := ""
+	if r.err != nil {
+		errText = r.err.Error()
+	}
+	data, err := json.Marshal(persistedRun{ID: r.id, Answer: r.answer, Err: errText})
+	if err != nil {
+		if s.Logf != nil {
+			s.Logf("run_suite: run %q: its record was not persisted: %v", r.id, err)
+		}
+		return
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		if s.Logf != nil {
+			s.Logf("run_suite: run %q: its record was not persisted: %v", r.id, err)
+		}
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		if s.Logf != nil {
+			s.Logf("run_suite: run %q: its record was not persisted: %v", r.id, err)
+		}
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil && s.Logf != nil {
+		s.Logf("run_suite: run %q: its record was not persisted: %v", r.id, err)
+	}
+}
+
+// loadPersisted is id's record as persist left it, reconstructed as an
+// already-ended, already-delivered suiteRun; nil with Dir unset, no such
+// file, or one that does not parse. Called with s.mu held (find).
+func (s *RunSuite) loadPersisted(id string) *suiteRun {
+	path := s.persistRunFile(id)
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var pr persistedRun
+	if err := json.Unmarshal(data, &pr); err != nil || pr.ID != id {
+		return nil
+	}
+	r := &suiteRun{id: pr.ID, started: time.Now(), done: make(chan struct{}), answer: pr.Answer, delivered: true}
+	if pr.Err != "" {
+		r.err = errors.New(pr.Err)
+	}
+	close(r.done)
+	return r
 }
 
 // poll waits up to wait for the run id names.

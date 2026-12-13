@@ -67,7 +67,7 @@ func stepRig(t *testing.T, clock *fakeClock, cmd func(rt *Runtime) validate.Runn
 	if err := os.WriteFile(filepath.Join(dir, ".runsheet", "validate.yml"), []byte(yml), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rt := &Runtime{now: clock.now, SuiteWait: 20 * time.Second}
+	rt := &Runtime{now: clock.now, SuiteWait: 20 * time.Second, WorkRoot: t.TempDir()}
 	rt.leases.Put("lease-1", &running{progressAt: clock.now()})
 	suites := func(ctx context.Context, workspace string, steps []validate.Step, _ []string) ([]validate.StepResult, error) {
 		return validate.Run(ctx, steps, cmd(rt), validate.Options{Dir: workspace, ContinueOnFailure: true})
