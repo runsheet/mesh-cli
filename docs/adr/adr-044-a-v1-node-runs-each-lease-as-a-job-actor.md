@@ -1593,3 +1593,49 @@ past when it began waiting, is granted once the clock reaches
 `BuildAging` even though the gate ask still waits — with `Logf` called
 naming the aging — and a second, newer `Build` ask waiting beside it
 that has not itself reached `BuildAging` stays refused.
+
+## Amendment, 2026-12-14: an upgrade stops the claim loop before it writes its hand-off, and the report counts only genuine adoptions
+
+Two gaps in the upgrade amendments above (2026-11-04, 2026-11-06).
+
+1. **No lease is taken once an upgrade has begun.** `Upgrade`
+   (`internal/nodev1/handoff.go`) snapshotted `r.leases` while the
+   claim loop (`Run`, `runtime.go`) went on taking: a lease Mesh
+   answered a take with during the snapshot, or after it, was left
+   running with no hand-off, and the next process's start-up
+   reconciliation found its `actor.json` alone and handed it back
+   `node_restart`. Now `Upgrade` first sets `Runtime.upgrading`, a
+   one-way flag for the rest of the process's life, and the claim loop
+   asks it before every take (`beginTake`): once it is set the loop
+   takes nothing more and waits for the process to end. A take already
+   in flight is not cancelled — Mesh may already have answered it with
+   a lease, which a dropped request would leave to lapse — but left to
+   answer: `Upgrade` waits for it (`takeIdle`, at most `MaxWaitS` and
+   ten seconds, `takeAnswerWait`) before it writes any hand-off. A
+   lease that answer brings enters `r.leases` only through
+   `admitLease`, which checks `upgrading` and registers the lease in
+   one critical section under `r.mu`, the lock `Upgrade` holds for its
+   whole snapshot: such a lease is either in the snapshot (handed off)
+   or refused before it starts a session, handed back `node_update`
+   (`runLease`, `runActor`). An offer Mesh makes once the loop has
+   stopped is left queued, and the process that starts after the swap
+   takes it. Because the old process may now wait up to a take's long
+   poll before exiting, `mesh node upgrade`'s poll for the new
+   process's status (`defaultV1AdoptTimeout`) is 60 seconds, not 30.
+2. **The report counts adoptions, not leases.** The new process's
+   status listed every lease it held, and `reportAdoption`
+   (`internal/commands/nodeupgrade.go`) counted them all: a lease the
+   new process took fresh after the restart made "adopted 3 of 2".
+   `LeaseStatus.Adopted` (`drain.go`) is now true only for a lease
+   `adoptOne` (`adopt.go`) registered from a hand-off, and
+   `reportAdoption` counts only those.
+
+`TestAnOfferDuringAnUpgradesHandOffWaitsForTheNextProcess`
+(`internal/nodev1/upgrade_stop_e2e_test.go`, `-tags e2e`) runs one
+lease with a take in flight beside it, makes an offer from inside
+`Upgrade` as the running lease's hand-off is written, and checks the
+old process never takes it, a fresh `Runtime` on the same work root
+takes and finishes it, and nothing is handed back, `node_restart` or
+otherwise. `TestNodeUpgradeCountsOnlyLeasesTheNewProcessAdopted`
+(`internal/commands/nodeupgrade_test.go`) reports "2 of 2" for two
+hand-offs and one lease the new process started itself.

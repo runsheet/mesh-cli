@@ -537,6 +537,21 @@ type Runtime struct {
 	// node reports the adopted count only once adoption completes).
 	adoptScanned bool
 	adoptPending int
+	// upgrading is set once, by Upgrade, before it takes its snapshot of
+	// every live lease to hand off (handoff.go): a one-way flag for the
+	// rest of this process's life, never reset. admitLease reads it
+	// under the same r.mu Upgrade holds for its whole body, so a lease
+	// taken concurrently with an upgrade either joins Upgrade's snapshot
+	// (its admitLease ran first) or is refused outright (Upgrade ran
+	// first) -- never silently missing from both the hand-off and
+	// r.leases, which would otherwise leave its actor.json orphaned for
+	// the next process to hand back node_restart (adr-044's amendment,
+	// 2026-12-14).
+	upgrading bool
+	// takeIdle is open while the claim loop's take is in flight, nil
+	// between takes; Upgrade waits for it to close (handoff.go's
+	// beginTake/endTake).
+	takeIdle chan struct{}
 }
 
 // running is one lease in flight.
@@ -634,6 +649,13 @@ type running struct {
 	// restored verbatim on thaw.
 	frozen        time.Time
 	frozenMemHigh string
+	// adopted is true for a lease adoptOne registered from a hand-off
+	// left by a prior process (adopt.go), false for one this process
+	// took itself: Status's own LeaseStatus.Adopted, so
+	// nodeupgrade.go's reportAdoption counts only genuine adoptions
+	// rather than every lease the new process happens to hold (adr-044's
+	// amendment, 2026-12-14).
+	adopted bool
 }
 
 // touch is the lease's session showing progress: its progress_at in the
@@ -887,12 +909,19 @@ func (r *Runtime) Run(ctx context.Context) error {
 			tr.Routes, tr.Harnesses = takeRoutes(routes), r.takeHarnesses(routes)
 		}
 		r.takeReserved(&tr, reservedOnly)
+		if !r.beginTake() {
+			// an upgrade has begun: this process takes no lease again,
+			// and runs on only until the upgrade ends it
+			<-ctx.Done()
+			break
+		}
 		tk, err := r.API.Take(ctx, tr)
+		r.endTake()
 		if err != nil {
 			if ctx.Err() != nil {
 				break
 			}
-			if r.draining() {
+			if r.draining() || r.isUpgrading() {
 				continue
 			}
 			r.logf("nodev1: take: %v", err)

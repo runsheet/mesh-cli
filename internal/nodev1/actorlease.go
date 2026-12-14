@@ -93,9 +93,15 @@ func (r *Runtime) runActor(ctx context.Context, tk *meshapi.Take, room *schedule
 		// a dispatcher's asks are its ledger (dispatcher.go)
 		mb.turns = nil
 	}
-	r.mu.Lock()
-	r.leases.Put(id, &running{cancel: cancel, progressAt: time.Now(), mailbox: mb, turnTool: turnToolFor(b), jobID: b.JobID, kind: b.Kind, started: time.Now(), actor: a, brief: b, asks: asks})
-	r.mu.Unlock()
+	if !r.admitLease(id, &running{cancel: cancel, progressAt: time.Now(), mailbox: mb, turnTool: turnToolFor(b), jobID: b.JobID, kind: b.Kind, started: time.Now(), actor: a, brief: b, asks: asks}) {
+		// an upgrade already in flight took its hand-off snapshot
+		// before this lease could join it: refused outright, clean,
+		// rather than left running with no hand-off for the next
+		// process to ever pick up (handoff.go's admitLease).
+		end := actor.End{Report: actor.ReportHandBack, Cause: meshapi.CauseNodeUpdate, Reason: "the node is restarting for an upgrade; a later node takes this lease"}
+		r.endActor(a, id, end, func() { r.handBack(id, end.Cause, end.Reason, "") })
+		return
+	}
 	r.usageBegan(b.Kind)
 	r.publishStatus()
 	sec = r.openSecurity(id)
