@@ -742,6 +742,14 @@ type UpdateConfig struct {
 	// A platform blip or a busy box within the window is not a failed
 	// start.
 	ConfirmWithin time.Duration `yaml:"confirm_within,omitempty"`
+	// DrainWait is how long `mesh node update` waits for a v1 node's
+	// drain, asked before the binary is swapped, to finish on its own
+	// before it hands back whatever still runs with cause node_update
+	// (the job keeps its place, no attempt spent) and lets the swap go
+	// ahead regardless; empty is Config.UpdateDrainWait's default of 30
+	// minutes. A lease that never ends — stuck, or simply long-running —
+	// never blocks the update past this deadline.
+	DrainWait time.Duration `yaml:"drain_wait,omitempty"`
 }
 
 // ConfirmWithin is the confirm window in force: node.yaml's
@@ -751,6 +759,21 @@ func (c *Config) ConfirmWithin() time.Duration {
 		return c.Update.ConfirmWithin
 	}
 	return selfupdate.DefaultConfirmWithin
+}
+
+// DefaultUpdateDrainWait is how long `mesh node update` waits for a v1
+// node's drain to finish on its own before it hands back what still
+// runs, when node.yaml names no update.drain_wait.
+const DefaultUpdateDrainWait = 30 * time.Minute
+
+// UpdateDrainWait is the deadline in force for `mesh node update`'s own
+// drain of a v1 node: node.yaml's update.drain_wait, or
+// DefaultUpdateDrainWait when it names none.
+func (c *Config) UpdateDrainWait() time.Duration {
+	if c.Update.DrainWait > 0 {
+		return c.Update.DrainWait
+	}
+	return DefaultUpdateDrainWait
 }
 
 // DefaultToolResultsKB is the tool result cap when node.yaml names none.
