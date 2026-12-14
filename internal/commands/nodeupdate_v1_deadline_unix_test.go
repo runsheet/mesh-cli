@@ -3,10 +3,12 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"io"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -27,15 +29,18 @@ import (
 // waiting once the deadline passes and hands the still-open lease back
 // with cause node_update, rather than blocking indefinitely.
 //
-// It drives the real path `mesh node update` now calls: drainV1IfRunning
-// (nodev1state.go) with a non-zero wait, which writes node.drain-wait and
-// signals the real pid (the test's own, node.RunState.Started as `mesh
-// node run` leaves it) with SIGUSR1 -- the real onDrainSignal handler
-// noderun.go registers is wired here by hand, since constructing
-// nodev1.Runtime directly bypasses nodeRunCmd.RunE's own wiring (the
-// upgrade test's same pattern, nodeupgrade_v1_unix_test.go), reading
-// takeV1DrainWait before calling rt.Drain -- never rt.Drain called
-// directly.
+// It drives `mesh node update`'s own command path end to end: f.u.run()
+// (nodeupdate.go), through u.drainWait() and the default u.V1Drain
+// (drainV1IfRunning, nil here exactly as `mesh node update` leaves it),
+// which signals the real pid (the test's own, node.RunState.Started as
+// `mesh node run` leaves it) with SIGUSR1 carrying f.u.DrainWait as the
+// wait. The real onDrainSignal handler noderun.go registers is wired
+// here by hand, since constructing nodev1.Runtime directly bypasses
+// nodeRunCmd.RunE's own wiring (the upgrade test's same pattern,
+// nodeupgrade_v1_unix_test.go): it reads takeV1DrainWait before calling
+// rt.Drain -- never rt.Drain called directly, and never drainV1IfRunning
+// called directly either, so a revert of nodeupdate.go's run() back to a
+// hardcoded wait (the bug this item fixes) fails this test.
 func TestNodeUpdateDrainWithADeadlineHandsBackANeverEndingLease(t *testing.T) {
 	fake := meshapitest.NewFake(t)
 	mesh := httptest.NewServer(fake)
@@ -79,19 +84,19 @@ func TestNodeUpdateDrainWithADeadlineHandsBackANeverEndingLease(t *testing.T) {
 		b.FinishSchema = nil
 	})
 
-	state := node.RunState{Dir: t.TempDir()}
+	v1 := node.RunState{Dir: t.TempDir()}
 	pid := os.Getpid()
-	if err := v1Started(state, pid); err != nil {
+	if err := v1Started(v1, pid); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { v1Stopped(state, pid) })
+	t.Cleanup(func() { v1Stopped(v1, pid) })
 
 	// mirrors noderun.go's own drain handler exactly: read and clear
 	// the wait drainV1Node wrote before it signals, then call
 	// rt.Drain with it -- never rt.Drain called directly.
 	stop := onDrainSignal(func() {
-		wait := takeV1DrainWait(state)
-		rt.Drain("`mesh node drain` asked", wait)
+		wait := takeV1DrainWait(v1)
+		rt.Drain("`mesh node update` asked", wait)
 	})
 	defer stop()
 
@@ -106,19 +111,24 @@ func TestNodeUpdateDrainWithADeadlineHandsBackANeverEndingLease(t *testing.T) {
 		t.Fatalf("session starts %d, want exactly one before the drain", n)
 	}
 
-	var out strings.Builder
-	// the exact call `mesh node update` now makes (nodeupdate.go's
-	// run(), through u.drainWait()): a short deadline stands in for
-	// node.yaml's update.drain_wait / DefaultUpdateDrainWait.
-	running, err := drainV1IfRunning(state, 150*time.Millisecond, &out)
-	if err != nil {
-		t.Fatalf("drainV1IfRunning: %v", err)
+	f := newUpdateFixture(t)
+	f.u.Drain = func(node.RunState, io.Writer) (bool, error) { return false, nil } // no legacy node running
+	f.u.V1Run = v1
+	// stands in for node.yaml's update.drain_wait / DefaultUpdateDrainWait:
+	// the exact deadline `mesh node update` now carries into its v1 drain.
+	f.u.DrainWait = 150 * time.Millisecond
+
+	// the real command path: run() -> u.drainWait() -> u.V1Drain (nil,
+	// so drainV1IfRunning) -> drainV1Node, which writes the wait above
+	// and signals the pid registered with onDrainSignal.
+	if err := f.u.run(context.Background(), updateTo, false); err != nil {
+		t.Fatalf("update: %v\n%s", err, f.out)
 	}
-	if !running {
-		t.Fatal("drainV1IfRunning says nothing was running")
+	if b, _ := os.ReadFile(f.exe); !bytes.Equal(b, f.bin) {
+		t.Fatalf("executable = %q, want the release: the update should still swap even with the v1 node's lease never ending", b)
 	}
-	if !strings.Contains(out.String(), "handed back node_update") {
-		t.Fatalf("drain message %q, want it to say what passing the deadline does", out.String())
+	if !strings.Contains(f.out.String(), "handed back node_update") {
+		t.Fatalf("output %q, want it to say what passing the deadline does", f.out.String())
 	}
 
 	select {

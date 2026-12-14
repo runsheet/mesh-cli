@@ -1638,13 +1638,18 @@ asked for that deadline.
 
 `TestNodeUpdateDrainWithADeadlineHandsBackANeverEndingLease`
 (`internal/commands/nodeupdate_v1_deadline_unix_test.go`) runs a real
-`nodev1.Runtime` with a session that never lets its lease end, signals
-it exactly as `drainV1IfRunning` now does (a short wait standing in for
-`update.drain_wait`), and asserts the lease is handed back with cause
-`node_update` once the deadline passes rather than blocking — the
-drain-level mechanism itself stays `TestDrainWaitHandsBackNodeUpdate`'s
-to prove; this test proves only that `mesh node update` now reaches it
-with a real, finite deadline. `TestUpdateDrainWait` and
-`TestUpdateDrainWaitDefault` (`internal/node/config_test.go`) cover the
-new node.yaml setting and its default the way `TestUpdateConfirmWithin`
-already covers `confirm_within`.
+`nodev1.Runtime` with a session that never lets its lease end, beside a
+real `nodeUpdate` fixture whose `DrainWait` is a short deadline standing
+in for `update.drain_wait`, and calls `f.u.run()` — `mesh node update`'s
+own command path, through `u.drainWait()` and the default, unset
+`u.V1Drain` (`drainV1IfRunning`) — never `drainV1IfRunning` or
+`rt.Drain` called directly. It asserts the swap still completes and the
+lease is handed back with cause `node_update` once the deadline passes
+rather than blocking; the drain-level mechanism itself stays
+`TestDrainWaitHandsBackNodeUpdate`'s to prove, this test proves that
+`mesh node update`'s own command path actually reaches it with a real,
+finite deadline — proved by reverting `run()`'s call to a hardcoded
+zero wait and watching this test alone time out. `TestUpdateDrainWait`
+and `TestUpdateDrainWaitDefault` (`internal/node/config_test.go`) cover
+the new node.yaml setting and its default the way
+`TestUpdateConfirmWithin` already covers `confirm_within`.
