@@ -230,6 +230,31 @@ func TestStatusDrainLines(t *testing.T) {
 	}
 }
 
+// mesh node status says whether the node built a pressure gate
+// (Runtime.Pressure, pressure.go): on with one, off with none, never
+// silent either way.
+func TestStatusDrainLinesReportsPressureGate(t *testing.T) {
+	now := time.Now()
+
+	on := &Runtime{Pressure: &PressureGate{}}
+	st := on.Status()
+	if !st.Pressure {
+		t.Fatal("Status().Pressure = false, want true: Runtime.Pressure is set")
+	}
+	if lines := strings.Join(st.DrainLines(now), "\n"); !strings.Contains(lines, "Pressure gate: on") {
+		t.Fatalf("status lines\n%s\nlack %q", lines, "Pressure gate: on")
+	}
+
+	off := &Runtime{}
+	st = off.Status()
+	if st.Pressure {
+		t.Fatal("Status().Pressure = true, want false: Runtime.Pressure is nil")
+	}
+	if lines := strings.Join(st.DrainLines(now), "\n"); !strings.Contains(lines, "Pressure gate: off") {
+		t.Fatalf("status lines\n%s\nlack %q", lines, "Pressure gate: off")
+	}
+}
+
 // A lease an upgrade's hand-off could not pick back up -- one with no
 // relay sidecar to adopt (adopt.go's adoptOne, SidecarDir == "") or one
 // whose tunnel terminates TLS on a CA this process alone holds, with no

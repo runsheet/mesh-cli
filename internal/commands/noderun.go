@@ -214,6 +214,19 @@ runs, and finish or hand back.`,
 			Logf:                logger.Printf,
 			Tripline:            nodeRunTripline(name, logger),
 		}
+		// the priority-based pressure gate (ADR memory-pressure-freezes-the-lowest-priority-job),
+		// wired on every run: node.yaml's v1.pressure block, or its
+		// zero-value defaults with no file or block, read against a
+		// live /proc/pressure probe.
+		pressureSettings, err := nodev1.ReadPressureSettings(capPath, nodev1.PressureSettings{})
+		if err != nil {
+			return fmt.Errorf("mesh node run: %w", err)
+		}
+		rt.Pressure = &nodev1.PressureGate{
+			Settings:        pressureSettings,
+			Probe:           &nodev1.ProcPressureProbe{Root: "/"},
+			ValidationKinds: nodeRunValidationKinds,
+		}
 		if nodeRunScheduler {
 			rt.Scheduler = scheduler.New(scheduler.Capacity{
 				CPUs: rt.Node.CapacityTotal.CPUs, MemGB: rt.Node.CapacityTotal.MemGB, Slots: rt.Node.CapacityTotal.Slots,

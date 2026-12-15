@@ -90,7 +90,12 @@ type Status struct {
 	// next time Status is read (refusedHostsLocked) — nothing marks the
 	// moment it ages out.
 	RefusedHosts []RefusedHostStatus `json:"refused_hosts,omitempty"`
-	At           time.Time           `json:"at"`
+	// Pressure is whether the node built a priority-based pressure gate
+	// (Runtime.Pressure non-nil, pressure.go); mesh node run wires one
+	// on every run, so a false here means some other path built the
+	// Runtime with none.
+	Pressure bool      `json:"pressure"`
+	At       time.Time `json:"at"`
 }
 
 // RefusedHostStatus is one host a dependency fetch named refused, and
@@ -481,6 +486,7 @@ func (r *Runtime) Status() Status {
 		Adopting: r.Actors && (!r.adoptScanned || r.adoptPending > 0),
 		Leases:   []LeaseStatus{}, At: time.Now().UTC(),
 		ToolCache: toolCache,
+		Pressure:  r.Pressure != nil,
 	}
 	if r.hostRead {
 		s.Host = r.hostReading
@@ -565,6 +571,11 @@ func (s Status) DrainLines(now time.Time) []string {
 	}
 	if s.DiskGate != "" {
 		out = append(out, "Disk: "+s.DiskGate+"; taking no new lease.")
+	}
+	if s.Pressure {
+		out = append(out, "Pressure gate: on.")
+	} else {
+		out = append(out, "Pressure gate: off.")
 	}
 	if s.ToolCache.Bytes > 0 || s.ToolCache.Hits > 0 || s.ToolCache.Misses > 0 {
 		out = append(out, fmt.Sprintf("Terraform tool cache: %s, %d hit(s), %d miss(es).",

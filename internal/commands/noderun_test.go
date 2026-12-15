@@ -1,10 +1,13 @@
 package commands
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"projectmesh.io/mesh-cli/internal/node"
 	"projectmesh.io/mesh-cli/internal/nodev1"
@@ -255,5 +258,97 @@ func TestNodeRunWithNoTriplineDSNDisablesTheReporter(t *testing.T) {
 	}
 	if rt.Tripline.Enabled() {
 		t.Fatal("Tripline.Enabled() = true, want false: no node.yaml names a tripline dsn")
+	}
+}
+
+// mesh node run wires node.yaml's v1.pressure block onto the Runtime's
+// pressure gate (nodev1.ReadPressureSettings), built on every run
+// (pressure.go's own Refuse/Calm do nothing with a nil Probe, but a
+// live node always has one to read): the Probe is a live
+// *nodev1.ProcPressureProbe, never a test fake, and Settings carries
+// the file's own values across.
+func TestNodeRunWiresPressureFromNodeYAML(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("MESH_TOKEN", "rs_test")
+	if err := os.MkdirAll(filepath.Join(home, ".mesh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	yaml := "v1:\n  pressure:\n    memory_full_avg10_max: 7.5\n    cpu_some_avg10_max: 55\n" +
+		"    sustained: 45s\n    priority: [goal-chat, build]\n    freezable:\n      goal-chat: true\n"
+	if err := os.WriteFile(filepath.Join(home, ".mesh", "node.yaml"), []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	savedRoot := nodeRunWorkRoot
+	nodeRunWorkRoot = filepath.Join(home, "work")
+	t.Cleanup(func() { nodeRunWorkRoot = savedRoot })
+	savedActors := nodeRunActors
+	nodeRunActors = true
+	t.Cleanup(func() { nodeRunActors = savedActors })
+
+	var built *nodev1.Runtime
+	savedHook := nodeRunBeforeRun
+	nodeRunBeforeRun = func(rt *nodev1.Runtime) bool {
+		built = rt
+		return true
+	}
+	t.Cleanup(func() { nodeRunBeforeRun = savedHook })
+
+	if err := nodeRunCmd.RunE(nodeRunCmd, nil); err != nil {
+		t.Fatalf("mesh node run: %v", err)
+	}
+	if built == nil {
+		t.Fatal("the hook was never called; RunE never built the Runtime")
+	}
+	if built.Pressure == nil {
+		t.Fatal("Pressure = nil, want a gate built on every run")
+	}
+	if _, ok := built.Pressure.Probe.(*nodev1.ProcPressureProbe); !ok {
+		t.Fatalf("Pressure.Probe = %T, want a live *nodev1.ProcPressureProbe", built.Pressure.Probe)
+	}
+	got := built.Pressure.Settings
+	want := nodev1.PressureSettings{
+		MemoryFullAvg10Max: 7.5, CPUSomeAvg10Max: 55, Sustained: 45 * time.Second,
+		Priority: []string{"goal-chat", "build"}, FreezableKinds: map[string]bool{"goal-chat": true},
+	}
+	if got.MemoryFullAvg10Max != want.MemoryFullAvg10Max || got.CPUSomeAvg10Max != want.CPUSomeAvg10Max ||
+		got.Sustained != want.Sustained || !slices.Equal(got.Priority, want.Priority) ||
+		!maps.Equal(got.FreezableKinds, want.FreezableKinds) {
+		t.Fatalf("Pressure.Settings = %+v, want %+v", got, want)
+	}
+}
+
+// With no node.yaml, or none naming a v1.pressure block (the common
+// case on dl360), the Runtime still gets a pressure gate with a live
+// probe, but Settings is the zero PressureSettings{}: every threshold
+// falls back to pressure.go's own defaults, Priority is empty so
+// Refuse ties every kind but the validation ones for lowest, and
+// FreezableKinds is nil so Freezable(kind) is false for every kind --
+// no kind is ever frozen on this node until an operator says one may
+// be.
+func TestNodeRunWiresPressureWithDefaultsWhenNodeYAMLHasNoPressureBlock(t *testing.T) {
+	rt, err := runNodeRunUpToBuild(t)
+	if err != nil {
+		t.Fatalf("mesh node run: %v", err)
+	}
+	if rt == nil {
+		t.Fatal("the hook was never called; RunE never built the Runtime")
+	}
+	if rt.Pressure == nil {
+		t.Fatal("Pressure = nil, want a gate built on every run")
+	}
+	if _, ok := rt.Pressure.Probe.(*nodev1.ProcPressureProbe); !ok {
+		t.Fatalf("Pressure.Probe = %T, want a live *nodev1.ProcPressureProbe", rt.Pressure.Probe)
+	}
+	s := rt.Pressure.Settings
+	if s.MemoryFullAvg10Max != 0 || s.CPUSomeAvg10Max != 0 || s.Sustained != 0 || s.MaxFrozen != 0 ||
+		len(s.Priority) != 0 || len(s.FreezableKinds) != 0 {
+		t.Fatalf("Pressure.Settings = %+v, want the zero value", s)
+	}
+	for _, kind := range []string{"build", "claude-code", "codex", "goal-chat"} {
+		if rt.Pressure.Settings.Freezable(kind) {
+			t.Fatalf("Settings.Freezable(%q) = true, want false: no v1.pressure.freezable entry names it", kind)
+		}
 	}
 }
