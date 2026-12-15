@@ -3,6 +3,7 @@ package nodev1
 import (
 	"context"
 	"errors"
+	"net/http"
 	"sync"
 
 	"projectmesh.io/mesh-cli/internal/meshapi"
@@ -235,11 +236,13 @@ func (r *Runtime) renewLease(ctx context.Context, leaseID string) (*meshapi.Rene
 	return resp, err
 }
 
-// refusedBody is Mesh refusing a request body it does not know: a 400
-// naming the field its strict decoding would not take.
+// refusedBody is Mesh refusing a request body it does not know: any
+// 400, not only one naming a field by meshapi.RefusedField's pattern,
+// so a Mesh whose refusal names no field (a malformed lease id, an
+// unrelated validation 400) still falls back the way it always did.
 func refusedBody(err error) bool {
-	_, ok := meshapi.RefusedField(err)
-	return ok
+	var e *meshapi.Error
+	return errors.As(err, &e) && e.Status == http.StatusBadRequest
 }
 
 // leaseTurns is the turn ledger of the lease's session, nil for a lease
