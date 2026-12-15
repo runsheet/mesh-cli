@@ -985,8 +985,9 @@ temperature it now read.
 
 1. **The heartbeat carries it.** `HeartbeatRequest.Host`
    (`internal/meshapi`, `host`) is `WatchHost`'s latest cached reading:
-   load, cores, free memory, CPU and memory pressure, package
-   temperature, and lease and cache disk, each with its own `Has` flag.
+   load, cores, load per core, free memory, CPU and memory pressure,
+   package temperature, and lease and cache disk, each with its own
+   `Has` flag.
    It is nil (omitted) before the first reading is cached, or with no
    `HostProbe`, never a zero reading. The heartbeat sends the cached
    reading and does not read the host itself.
@@ -1058,7 +1059,8 @@ automated item validations.
    highest. The kind also records how many of its leases ran at once.
    All of it appears in `mesh node status` (`usage`), and node.log gets
    a line per lease. A node without the sandbox reads no peaks and
-   still counts its leases.
+   still counts its leases. (2026-12-15 amendment: it also reaches Mesh
+   itself, on the heartbeat, as `HeartbeatRequest.Usage`.)
 5. **The holding report names the reserve.** `mesh node status`
    (`waiting`, `reserves`) lists every ask waiting for room, with the
    room it waits on, what it asks, since when and why. It also lists
