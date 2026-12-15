@@ -54,6 +54,12 @@ type Fake struct {
 	// RefuseProvider, set, refuses a usage report that names provider
 	// 400, as a Mesh that does not take the field yet does.
 	RefuseProvider bool
+	// refuseFinishField is SetRefuseFinishField's current value, under
+	// mu (unlike RefuseFinish/RefuseMessagesSeen/RefuseProvider above,
+	// each set once before a run starts and read with no lock): a test
+	// fixes the fake by clearing it while the node's own retry loop is
+	// still calling finish concurrently.
+	refuseFinishField string
 	// AskSession answers POST /v1/leases/{id}/asks/{ask}/session for a
 	// dispatcher's sub-agent; the ask-session fixture's answer when nil.
 	AskSession func(leaseID, askID, jkt string) (*meshapi.SessionCredential, int)
@@ -272,6 +278,24 @@ func (f *Fake) ExpireLease(id string) {
 	if l := f.leases[id]; l != nil && l.ended == "" {
 		l.ended = "expired"
 	}
+}
+
+// SetRefuseFinishField has a lease's finish refused 400 "unknown
+// field", naming field, whenever its body still carries that key; ""
+// lifts the refusal. Unlike RefuseFinish, RefuseMessagesSeen and
+// RefuseProvider — each set once before a run starts and read with no
+// lock — this is safe to call while the node's own retry keeps calling
+// finish concurrently, to simulate Mesh's schema catching up mid-run.
+func (f *Fake) SetRefuseFinishField(field string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refuseFinishField = field
+}
+
+func (f *Fake) refuseFinishFieldLocked() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.refuseFinishField
 }
 
 // Drain has the next heartbeat ask the node to drain.
@@ -579,12 +603,23 @@ func (f *Fake) lease(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if route == "finish" && f.RefuseFinish != nil {
-		var fin meshapi.FinishRequest
-		json.Unmarshal(body, &fin)
-		if status := f.RefuseFinish(fin); status != 0 {
-			writeErr(w, status, meshapi.StaleGeneration, "the lease is no longer at that generation")
-			return
+	if route == "finish" {
+		if field := f.refuseFinishFieldLocked(); field != "" {
+			var raw map[string]json.RawMessage
+			if json.Unmarshal(body, &raw) == nil {
+				if _, ok := raw[field]; ok {
+					writeErr(w, http.StatusBadRequest, "bad_request", fmt.Sprintf(`the body does not parse: json: unknown field %q`, field))
+					return
+				}
+			}
+		}
+		if f.RefuseFinish != nil {
+			var fin meshapi.FinishRequest
+			json.Unmarshal(body, &fin)
+			if status := f.RefuseFinish(fin); status != 0 {
+				writeErr(w, status, meshapi.StaleGeneration, "the lease is no longer at that generation")
+				return
+			}
 		}
 	}
 	switch route {
