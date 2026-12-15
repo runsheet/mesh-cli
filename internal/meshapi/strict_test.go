@@ -223,8 +223,9 @@ var sparse = map[string][]string{
 	// read once, and no take fixture's node has read it. Slots is
 	// Capacity's own field, shared with capacity_total, which does carry
 	// it; unavailable's never does, since a node's unavailable room is
-	// never slots.
-	"HeartbeatRequest": {"host", "unavailable.slots"},
+	// never slots. usage is empty until the node has ended a measured
+	// lease of some kind, which no fixture's node has done.
+	"HeartbeatRequest": {"host", "unavailable.slots", "usage"},
 	// no register fixture's node found a GPU, and its one tools entry is
 	// an empty array, so neither tools.name nor tools.version appears.
 	"RegisterRequest": {"gpu", "tools.name", "tools.version"},
