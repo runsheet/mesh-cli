@@ -205,9 +205,18 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
   `fleet.Stall` uses), which `report`'s `infrastructureCause` turns
   into a hand-back with cause `infrastructure`: none of the job's
   retries are spent. A write to a cgroup file that fails is logged,
-  never fatal. `mesh node run` does not yet build a `PressureGate` or
-  construct a `ProcPressureProbe` for `Runtime.Pressure`, so on a live
-  node none of this runs until a later item wires it.
+  never fatal. `mesh node run` builds a `PressureGate` on every run
+  (`internal/commands/noderun.go`): `Runtime.Pressure`'s `Settings` is
+  `nodev1.ReadPressureSettings(capPath, ...)` -- node.yaml's
+  `v1.pressure` block, or the zero `PressureSettings{}` with no file or
+  no block, so every threshold falls back to pressure.go's own
+  defaults and no kind is freezable until an operator names one -- and
+  its `Probe` is a live `&nodev1.ProcPressureProbe{Root: "/"}`, never a
+  test fake; `ValidationKinds` is `--validation-kinds`' own list
+  (`claude-code`/`codex`'s harness-session kinds are never in it by
+  default). `mesh node status` says so: `Status.Pressure` is
+  `Runtime.Pressure != nil`, and `DrainLines` always prints "Pressure
+  gate: on." or "Pressure gate: off.", never silent either way.
   `scripts/freeze-survival.sh <kind> <duration>` checks a kind before
   an operator marks it `freezable`. It finds the oldest running lease
   of that kind in `~/.mesh/node-v1/node.status`, its container through
