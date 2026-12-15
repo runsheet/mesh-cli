@@ -127,6 +127,30 @@ type HeartbeatRequest struct {
 	// temperature"): nil before the node has read it once, or with no
 	// HostProbe set.
 	Host *Host `json:"host,omitempty"`
+	// Usage is what each kind's leases have used so far (Mesh v1 spec
+	// amendment, "A node reports its per-kind usage samples"): empty
+	// before the node has ended a measured lease of any kind.
+	Usage []UsageSample `json:"usage,omitempty"`
+}
+
+// UsageSample is one kind's leases as the node has measured them
+// (internal/nodev1's usage.go): how many ended, run now and ran at
+// most at once since the node started, how many of the ended were
+// measured, and their CPU (cores) and memory (GiB) peaks' median,
+// 95th percentile and highest.
+type UsageSample struct {
+	Kind      string    `json:"kind"`
+	Ended     int       `json:"ended"`
+	Running   int       `json:"running"`
+	MaxAtOnce int       `json:"max_at_once"`
+	Measured  int       `json:"measured"`
+	CPUP50    float64   `json:"cpu_p50"`
+	CPUP95    float64   `json:"cpu_p95"`
+	CPUMax    float64   `json:"cpu_max"`
+	MemGBP50  float64   `json:"mem_gb_p50"`
+	MemGBP95  float64   `json:"mem_gb_p95"`
+	MemGBMax  float64   `json:"mem_gb_max"`
+	Since     time.Time `json:"since"`
 }
 
 // Host is one reading of the node's own host: its load, memory, CPU
@@ -136,8 +160,12 @@ type HeartbeatRequest struct {
 // that could not be read leaves its field zero with its flag false,
 // never an error.
 type Host struct {
-	Load1        float64 `json:"load1"`
-	CPUs         int     `json:"cpus"`
+	Load1 float64 `json:"load1"`
+	CPUs  int     `json:"cpus"`
+	// LoadPerCore is Load1 divided by CPUs (0 when CPUs is 0): Load1 and
+	// CPUs are both already on the wire, but a node reading this field
+	// does not need to carry CPUs along to make sense of Load1 itself.
+	LoadPerCore  float64 `json:"load_per_core"`
 	MemAvailable uint64  `json:"mem_available"`
 
 	CPUSomeAvg10   float64 `json:"cpu_some_avg10,omitempty"`

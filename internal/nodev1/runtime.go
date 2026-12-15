@@ -1002,6 +1002,7 @@ func (r *Runtime) heartbeat(ctx context.Context) {
 	accounts := r.unsentAccounts()
 	resp, err := r.API.Heartbeat(ctx, nodeID, meshapi.HeartbeatRequest{
 		Version: r.Node.Version, CapacityTotal: r.capacityTotal(), Leases: beats, Accounts: accounts, Host: r.hostReport(),
+		Usage: usageToWire(r.usage.report()),
 	})
 	if err != nil {
 		if ctx.Err() == nil {
@@ -1143,7 +1144,7 @@ func (r *Runtime) hostReport() *meshapi.Host {
 // for field.
 func hostToWire(m MachineReading) *meshapi.Host {
 	return &meshapi.Host{
-		Load1: m.Load1, CPUs: m.CPUs, MemAvailable: m.MemAvailable,
+		Load1: m.Load1, CPUs: m.CPUs, LoadPerCore: m.PerCore(), MemAvailable: m.MemAvailable,
 		CPUSomeAvg10: m.CPUSomeAvg10, CPUSomeAvg60: m.CPUSomeAvg60, HasCPUPressure: m.HasCPUPressure,
 		MemSomeAvg10: m.MemSomeAvg10, MemSomeAvg60: m.MemSomeAvg60, HasMemPressure: m.HasMemPressure,
 		PackageTempC: m.PackageTempC, HasTemp: m.HasTemp,
@@ -1154,6 +1155,26 @@ func hostToWire(m MachineReading) *meshapi.Host {
 
 func diskReadingToWire(d DiskReading) meshapi.DiskReading {
 	return meshapi.DiskReading{FreeBytes: d.FreeBytes, PercentUsed: d.PercentUsed, Has: d.Has}
+}
+
+// usageToWire converts usage.go's own KindUsage report (also mesh node
+// status's Status.Usage) to the heartbeat's wire shape, field for
+// field; nil in, nil out, so a node that has ended no measured lease
+// of any kind sends no usage at all.
+func usageToWire(ks []KindUsage) []meshapi.UsageSample {
+	if ks == nil {
+		return nil
+	}
+	out := make([]meshapi.UsageSample, len(ks))
+	for i, k := range ks {
+		out[i] = meshapi.UsageSample{
+			Kind: k.Kind, Ended: k.Ended, Running: k.Running, MaxAtOnce: k.MaxAtOnce, Measured: k.Measured,
+			CPUP50: k.CPUP50, CPUP95: k.CPUP95, CPUMax: k.CPUMax,
+			MemGBP50: k.MemGBP50, MemGBP95: k.MemGBP95, MemGBMax: k.MemGBMax,
+			Since: k.Since,
+		}
+	}
+	return out
 }
 
 // trimMirrors removes the mirrors no lease has used for
