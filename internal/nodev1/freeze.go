@@ -103,7 +103,10 @@ func (r *Runtime) tickPressure(now time.Time) {
 // freezeCandidate is the oldest running, unfrozen, not already ending
 // lease of a kind Pressure currently refuses a new take of and
 // Settings.Freezable allows pausing, with a cgroup to pause — "" when
-// there is none.
+// there is none. A lease whose cgroup directory has already gone (it
+// ended, or its pod was torn down, between an earlier scan and this
+// one) is skipped the same as one with no cgroup at all, rather than
+// frozen into a directory nothing will ever thaw.
 func (r *Runtime) freezeCandidate(now time.Time) (id, kind string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -112,6 +115,9 @@ func (r *Runtime) freezeCandidate(now time.Time) (id, kind string) {
 	for _, e := range r.leases.All() {
 		l := e.Value
 		if !l.frozen.IsZero() || l.cancelled != "" || l.cgroupDir == "" {
+			continue
+		}
+		if _, err := os.Stat(l.cgroupDir); err != nil {
 			continue
 		}
 		if !r.Pressure.Settings.Freezable(l.kind) {

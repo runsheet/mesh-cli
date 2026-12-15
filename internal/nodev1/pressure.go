@@ -127,6 +127,24 @@ type PressureProbe interface {
 	Read() (mem, cpu PSIReading, err error)
 }
 
+// ProcPressureProbe is the node-wide PressureProbe: PressureGate.Probe
+// wired to /proc/pressure/{memory,cpu} on a live node, or a fixture
+// Root in a test — independent of CgroupPSI, which reads one lease's
+// own cgroup PSI rather than the host's. Neither file present (both
+// missing, as on a host with PSI disabled) answers both readings Has
+// false, never an error: the same "missing is not an error" rule
+// readPSIFile already carries.
+type ProcPressureProbe struct {
+	Root string
+}
+
+// Read is the node's current memory and CPU PSI.
+func (p *ProcPressureProbe) Read() (mem, cpu PSIReading, err error) {
+	mem = readPSIFile(filepath.Join(p.Root, "proc", "pressure", "memory"))
+	cpu = readPSIFile(filepath.Join(p.Root, "proc", "pressure", "cpu"))
+	return mem, cpu, nil
+}
+
 // PressureGate is the priority-based admission gate: construct one
 // with Settings, Probe and ValidationKinds, and call Refuse(kind, now)
 // once per lease taken (runLease, runActor — see the package doc
