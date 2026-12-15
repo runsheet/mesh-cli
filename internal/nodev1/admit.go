@@ -126,8 +126,7 @@ func (r *Runtime) admit(ctx context.Context, b *meshapi.Brief, sizes []validate.
 			// sidecars (suiteLanes), so holds none of their room
 			svc = meshapi.Resources{}
 		}
-		// a lane draws the validation reserve first, as its lease does
-		ask := r.reserveAsk(b, laneAsk(b, s.Name, room, svc))
+		ask := laneAsk(b, s.Name, room, svc)
 		if i == 0 {
 			// the first lane runs in the lease's own pod, on the lease's
 			// own hold: it asks for what its room and the pod's
@@ -152,11 +151,6 @@ func (r *Runtime) admit(ctx context.Context, b *meshapi.Brief, sizes []validate.
 		r.logf("nodev1: lease %s: admission refused: its %d lanes need %s GB with the lease's own, the node has %g GB in all", b.LeaseID, len(sizes), num2(need.MemGB), total.MemGB)
 		return nil, fmt.Errorf("%w: its %d lanes need %s GB with the lease's own %g, the node has %g GB in all", errNeverFits, len(sizes), num2(need.MemGB), b.Resources.MemGB, total.MemGB)
 	}
-	// the validation reserve is named to Mesh only while it has room
-	// for a whole admission like this one, not for the lease's own hold
-	// alone (takeReserved; dl360, 2026-11-25: validations were placed
-	// into it four cpus at a time while their lanes could never fit)
-	r.noteReserveNeed(scheduler.Ask{Reserve: asks[0].Reserve, Reserved: asks[0].Reserved, CPUs: need.CPUs, MemGB: need.MemGB})
 	free := r.Scheduler.Free()
 	waiting := len(r.Scheduler.Waiting())
 	ls, err := r.Scheduler.TryTakeAll(asks)

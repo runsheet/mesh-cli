@@ -35,9 +35,8 @@ func (c *countingHostProbe) count() int {
 
 // Run's host monitor reads the fixture probe once at start and once per
 // simulated minute, caching each reading and keeping at most the last
-// 60, while the host gate holds every take back: no lease is taken, and
-// the monitor ticks regardless.
-func TestRunReadsTheHostOnceAMinuteWithNoLeaseTaken(t *testing.T) {
+// 60, regardless of the leases it takes and runs meanwhile.
+func TestRunReadsTheHostOnceAMinute(t *testing.T) {
 	root := hostFixture(t)
 	loadAt := func(minute int) {
 		mustWrite(t, filepath.Join(root, "proc", "loadavg"), fmt.Sprintf("%d.00 1.00 1.00 1/1 1\n", minute))
@@ -45,14 +44,11 @@ func TestRunReadsTheHostOnceAMinuteWithNoLeaseTaken(t *testing.T) {
 	loadAt(0)
 
 	g := newRig(t, &stubSession{})
-	g.rt.Host = Host{LoadPerCoreMax: 0.0001}
-	g.rt.Machine = &fakeMachine{reading: MachineReading{Load1: 100, CPUs: 1}}
 	probe := &countingHostProbe{probe: &ProcHostProbe{Root: root}}
 	g.rt.HostProbe = probe
 	clock := &fakeClock{t: time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)}
 	ticks := make(chan time.Time)
 	g.rt.hostTicks = ticks
-	g.offer(t, nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -90,9 +86,6 @@ func TestRunReadsTheHostOnceAMinuteWithNoLeaseTaken(t *testing.T) {
 	probe.mu.Unlock()
 	if paths != [2]string{g.rt.WorkRoot, g.rt.diskGatePath()} {
 		t.Fatalf("the probe read disk at %v, want the lease path %s and the cache path %s", paths, g.rt.WorkRoot, g.rt.diskGatePath())
-	}
-	if n := len(g.fake.Calls("take")); n != 0 {
-		t.Fatalf("%d take call(s) while the host gate held them back", n)
 	}
 
 	cancel()

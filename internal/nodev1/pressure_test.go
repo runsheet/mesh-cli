@@ -31,9 +31,9 @@ func TestAgentKindsDefaultNotFreezable(t *testing.T) {
 }
 
 // Acceptance check 2: a fake PSI source at memory full avg10 = 12%
-// sustained 35s (over the 5% default, past the 30s window) refuses a
-// new build or plan take naming memory pressure; a new validate or
-// evaluate take is still admitted.
+// sustained 35s (over the 5% default, past the 30s window) names
+// build or plan as paying for memory pressure; validate and evaluate
+// are never named.
 func TestPressureGateRefusesBuildAndPlanUnderMemoryPressure(t *testing.T) {
 	g := &PressureGate{
 		ValidationKinds: []string{"validate", "evaluate"},
@@ -41,20 +41,20 @@ func TestPressureGateRefusesBuildAndPlanUnderMemoryPressure(t *testing.T) {
 	}
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, kind := range []string{"build", "plan", "validate", "evaluate"} {
-		if got := g.Refuse(kind, t0); got != "" {
-			t.Fatalf("Refuse(%q, t0) = %q before the window, want open", kind, got)
+		if got := g.Pressured(kind, t0); got != "" {
+			t.Fatalf("Pressured(%q, t0) = %q before the window, want open", kind, got)
 		}
 	}
 	t1 := t0.Add(35 * time.Second)
 	for _, kind := range []string{"build", "plan"} {
-		got := g.Refuse(kind, t1)
+		got := g.Pressured(kind, t1)
 		if !strings.HasPrefix(got, "memory pressure") {
-			t.Fatalf("Refuse(%q, t1) = %q, want refused for memory pressure", kind, got)
+			t.Fatalf("Pressured(%q, t1) = %q, want named for memory pressure", kind, got)
 		}
 	}
 	for _, kind := range []string{"validate", "evaluate"} {
-		if got := g.Refuse(kind, t1); got != "" {
-			t.Fatalf("Refuse(%q, t1) = %q, want still admitted", kind, got)
+		if got := g.Pressured(kind, t1); got != "" {
+			t.Fatalf("Pressured(%q, t1) = %q, want still not named", kind, got)
 		}
 	}
 }
@@ -62,8 +62,8 @@ func TestPressureGateRefusesBuildAndPlanUnderMemoryPressure(t *testing.T) {
 // Acceptance check 3: a fake PSI source at cpu some avg10 = 45%
 // sustained 35s (over the 40% default, past the 30s window), with
 // PressurePriority ranking a background kind (librarian) below
-// build, refuses only a new take of the lowest-ranked kind, naming
-// cpu pressure; a new build or validate take is still admitted.
+// build, names only the lowest-ranked kind as paying for cpu
+// pressure; build and validate are never named.
 func TestPressureGatePriorityRefusesOnlyTheLowestRankedUnderCPUPressure(t *testing.T) {
 	g := &PressureGate{
 		Settings:        PressureSettings{Priority: []string{"librarian", "build"}},
@@ -71,16 +71,16 @@ func TestPressureGatePriorityRefusesOnlyTheLowestRankedUnderCPUPressure(t *testi
 		Probe:           &fakePressureProbe{cpu: PSIReading{SomeAvg10: 45, Has: true}},
 	}
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	if got := g.Refuse("librarian", t0); got != "" {
-		t.Fatalf("Refuse(librarian, t0) = %q before the window, want open", got)
+	if got := g.Pressured("librarian", t0); got != "" {
+		t.Fatalf("Pressured(librarian, t0) = %q before the window, want open", got)
 	}
 	t1 := t0.Add(35 * time.Second)
-	if got := g.Refuse("librarian", t1); !strings.HasPrefix(got, "cpu pressure") {
-		t.Fatalf("Refuse(librarian, t1) = %q, want refused for cpu pressure", got)
+	if got := g.Pressured("librarian", t1); !strings.HasPrefix(got, "cpu pressure") {
+		t.Fatalf("Pressured(librarian, t1) = %q, want named for cpu pressure", got)
 	}
 	for _, kind := range []string{"build", "validate"} {
-		if got := g.Refuse(kind, t1); got != "" {
-			t.Fatalf("Refuse(%q, t1) = %q, want still admitted", kind, got)
+		if got := g.Pressured(kind, t1); got != "" {
+			t.Fatalf("Pressured(%q, t1) = %q, want still not named", kind, got)
 		}
 	}
 }

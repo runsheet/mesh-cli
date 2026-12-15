@@ -113,18 +113,6 @@ type Ask struct {
 	// one that already holds some.
 	Person bool
 	Repo   string
-	// Build is an automated build's ask (goal
-	// a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-3,
-	// buildgate.go): refused — however little room it asks for — while a
-	// Gate ask waits in Take for room, so a stream of small builds can
-	// never starve a gate validation that only needs its room to free
-	// once. A build already held when a gate starts waiting is not
-	// touched; only a new Build ask is held back.
-	Build bool
-	// Gate is a gate validation's ask (same goal): while it waits in
-	// Take for room, no new Build ask is granted until it is (or it
-	// gives up waiting).
-	Gate bool
 }
 
 // reserveName is the reserve ask draws from first, "" for none.
@@ -175,25 +163,18 @@ type Scheduler struct {
 	Now func() time.Time
 	// Logf hears leases that lapse; nothing is logged when nil.
 	Logf func(format string, args ...any)
-	// BuildAging is how long a Build ask waits in Take behind a gate
-	// validation's own wait before it is granted anyway (buildgate.go,
-	// goal a-waiting-gate-validation-goes-ahead-of-new-builds-on-the-node-8);
-	// 0 (the default) never ages a build past the gate.
-	BuildAging time.Duration
 
 	mu    sync.Mutex
 	total Capacity
 	// reserves are the rooms kept for one group of asks alone
-	// (SetReserve, SetNamedReserve), inside total: every ask fits in the
-	// total less them, beside what its own reserve has free.
+	// (SetNamedReserve), inside total: every ask fits in the total less
+	// them, beside what its own reserve has free.
 	reserves []reserveSpec
 	leases   []*Lease
 	n        uint64
 	changed  chan struct{}
 	// exclusiveWaiting counts exclusive cache asks waiting in Take.
 	exclusiveWaiting int
-	// gateWaiting counts Gate asks waiting in Take (buildgate.go).
-	gateWaiting int
 	// allWaiting is the all-or-nothing takes waiting in TakeAll, oldest
 	// first, and allN the last ticket given (takeall.go).
 	allWaiting []allWaiter
@@ -221,30 +202,6 @@ func (s *Scheduler) SetTotal(total Capacity) {
 	s.total = total
 	s.broadcastLocked()
 	s.mu.Unlock()
-}
-
-// SetReserve keeps room of the node's total for Reserved asks alone
-// (goal one-assistant-dispatcher-per-org-answers-every-ask P1): CPUs
-// and memory; its slots and accounts are not read. Every other ask fits
-// in the total less the reserve. A reserve is at most a quarter of
-// each dimension of the total (effectiveReserve), so a small node is
-// never left no room for its other work. Waiters look again.
-func (s *Scheduler) SetReserve(r Capacity) {
-	s.SetNamedReserve(AssistantReserve, r, Capacity{})
-}
-
-// Reserve is the room the node keeps for Reserved asks, as it applies
-// now (at most a quarter of each dimension of the total).
-func (s *Scheduler) Reserve() Capacity {
-	return s.ReserveOf(AssistantReserve)
-}
-
-// ReserveFree is what the reserve has left now, in CPUs and memory: the
-// room only a Reserved ask may be granted, beside the general room Free
-// reports. Free answers zero during a trim; the reserve's room stays,
-// for an ask that does not build with the cache.
-func (s *Scheduler) ReserveFree() Capacity {
-	return s.ReserveFreeOf(AssistantReserve)
 }
 
 // Total is what the node offers.
@@ -358,23 +315,20 @@ func (s *Scheduler) usedViewLocked(skipYielded bool) used {
 // A CPU or memory ask bigger than the node's whole total fits when
 // nothing else holds any: it runs alone rather than never.
 func (s *Scheduler) fitLocked(ask Ask) error {
-	_, err := s.fitWhereLocked(ask, false)
+	_, err := s.fitWhereLocked(ask)
 	return err
 }
 
 // fitWhereLocked is nil when ask fits, and what it draws of its
 // reserve when it does: the reserve's free room first (its person share
 // first for a person's validation), the rest of the ask from the
-// general room, the total less every reserve. agedBuild is whether ask
-// is a Build ask that has itself waited in Take past Scheduler.BuildAging
-// (buildgate.go): it lets the ask through a waiting gate validation that
-// would otherwise refuse it.
-func (s *Scheduler) fitWhereLocked(ask Ask, agedBuild bool) (draw, error) {
-	return s.fitInLocked(ask, s.usedLocked(), agedBuild)
+// general room, the total less every reserve.
+func (s *Scheduler) fitWhereLocked(ask Ask) (draw, error) {
+	return s.fitInLocked(ask, s.usedLocked())
 }
 
 // fitInLocked is fitWhereLocked beside what u says is held.
-func (s *Scheduler) fitInLocked(ask Ask, u used, agedBuild bool) (draw, error) {
+func (s *Scheduler) fitInLocked(ask Ask, u used) (draw, error) {
 	t := s.total
 	eff := s.effectiveReservesLocked()
 	for _, r := range eff {
@@ -385,7 +339,7 @@ func (s *Scheduler) fitInLocked(ask Ask, u used, agedBuild bool) (draw, error) {
 	rest := ask
 	rest.CPUs = math.Max(ask.CPUs-d.cpus(), 0)
 	rest.MemGB = math.Max(ask.MemGB-d.mem(), 0)
-	if err := s.fitRestLocked(rest, u, t, agedBuild); err != nil {
+	if err := s.fitRestLocked(rest, u, t); err != nil {
 		if name := ask.reserveName(); name != "" && errors.Is(err, ErrNoRoom) {
 			err = fmt.Errorf("%w; the %s reserve has %s free", err, name, freeLine(reserveFree(ask, u, eff)))
 		}
@@ -396,10 +350,7 @@ func (s *Scheduler) fitInLocked(ask Ask, u used, agedBuild bool) (draw, error) {
 
 // fitRestLocked is fitLocked's checks against general room t, for what
 // of ask its reserve does not take.
-func (s *Scheduler) fitRestLocked(ask Ask, u used, t Capacity, agedBuild bool) error {
-	if err := s.behindGateLocked(ask, agedBuild); err != nil {
-		return err
-	}
+func (s *Scheduler) fitRestLocked(ask Ask, u used, t Capacity) error {
 	if t.CPUs > 0 && ask.CPUs > 0 && u.cpus+ask.CPUs > t.CPUs+eps && !(ask.CPUs > t.CPUs && u.cpus < eps) {
 		return fmt.Errorf("%w: %s cpus asked, %s of %s free", ErrNoRoom, num(ask.CPUs), num(math.Max(t.CPUs-u.cpus, 0)), num(t.CPUs))
 	}
@@ -441,16 +392,9 @@ func (s *Scheduler) TryTake(ask Ask) (*Lease, error) {
 }
 
 func (s *Scheduler) grantLocked(ask Ask) (*Lease, error) {
-	return s.grantAgedLocked(ask, false)
-}
-
-// grantAgedLocked is grantLocked with agedBuild naming whether ask is a
-// Build ask that has itself waited in Take past Scheduler.BuildAging
-// (buildgate.go), letting it through a waiting gate validation.
-func (s *Scheduler) grantAgedLocked(ask Ask, agedBuild bool) (*Lease, error) {
 	now := s.now()
 	s.lapseLocked(now)
-	d, err := s.fitWhereLocked(ask, agedBuild)
+	d, err := s.fitWhereLocked(ask)
 	if err != nil {
 		return nil, err
 	}
@@ -475,15 +419,6 @@ func (s *Scheduler) Take(ctx context.Context, ask Ask) (*Lease, error) {
 			s.mu.Unlock()
 		}()
 	}
-	if ask.Gate {
-		s.gateWaiting++
-		defer func() {
-			s.mu.Lock()
-			s.gateWaiting--
-			s.broadcastLocked()
-			s.mu.Unlock()
-		}()
-	}
 	var w *waiter
 	defer func() {
 		if w != nil {
@@ -493,12 +428,8 @@ func (s *Scheduler) Take(ctx context.Context, ask Ask) (*Lease, error) {
 		}
 	}()
 	for {
-		agedBuild := ask.Build && w != nil && s.BuildAging > 0 && !s.now().Before(w.since.Add(s.BuildAging))
-		l, err := s.grantAgedLocked(ask, agedBuild)
+		l, err := s.grantLocked(ask)
 		if err == nil {
-			if agedBuild {
-				s.logf("scheduler: %s's build ask aged past %s behind a gate validation; granting it anyway", ask.Owner, s.BuildAging)
-			}
 			s.mu.Unlock()
 			return l, nil
 		}

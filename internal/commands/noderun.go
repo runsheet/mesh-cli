@@ -50,20 +50,8 @@ var (
 	// The actor node's flags (ADR-044), each off by default.
 	nodeRunScheduler    bool
 	nodeRunAccountSlots int
-	// the room kept for the assistant kinds (goal
-	// one-assistant-dispatcher-per-org-answers-every-ask P1)
-	nodeRunAssistantCPUs  float64
-	nodeRunAssistantMemGB float64
-	nodeRunAssistantKinds []string
-	// the room kept for validations and evaluations, and its person
-	// share (goal
-	// a-v1-node-reserves-room-for-validations-and-sizes-its-reserves-from-use
-	// P1, P2)
-	nodeRunValidationCPUs        float64
-	nodeRunValidationMemGB       float64
-	nodeRunValidationPersonCPUs  float64
-	nodeRunValidationPersonMemGB float64
-	nodeRunValidationKinds       []string
+	// the kinds PressureGate.ValidationKinds never refuses (pressure.go)
+	nodeRunValidationKinds []string
 	// what a lease's own hold is admitted on (goal
 	// a-job-is-sized-by-request-and-limit): declared or requests
 	nodeRunAdmitOn             string
@@ -218,20 +206,11 @@ runs, and finish or hand back.`,
 				AccountSlots: nodeRunAccountSlots,
 			})
 			rt.Scheduler.Logf = logger.Printf
-			reserve, err := nodev1.ReadAssistantReserve(capPath, nodev1.AssistantReserve{
-				CPUs: nodeRunAssistantCPUs, MemGB: nodeRunAssistantMemGB, Kinds: nodeRunAssistantKinds,
-				DispatcherCap: nodeRunDispatcherCap,
-			})
+			dispatcherCap, err := nodev1.ReadDispatcherCap(capPath, nodeRunDispatcherCap)
 			if err != nil {
 				return err
 			}
-			rt.DispatcherCap = reserve.DispatcherCap
-			if len(reserve.Kinds) > 0 && (reserve.CPUs > 0 || reserve.MemGB > 0) {
-				rt.AssistantKinds = reserve.Kinds
-				rt.Scheduler.SetReserve(scheduler.Capacity{CPUs: reserve.CPUs, MemGB: reserve.MemGB})
-				r := rt.Scheduler.Reserve()
-				logger.Printf("nodev1: reserve: %g cpus, %g GB kept for %s alone", r.CPUs, r.MemGB, strings.Join(reserve.Kinds, ", "))
-			}
+			rt.DispatcherCap = dispatcherCap
 			admitOn, err := nodev1.ReadAdmitOn(capPath, nodeRunAdmitOn)
 			if err != nil {
 				return fmt.Errorf("mesh node run: %w", err)
@@ -240,20 +219,7 @@ runs, and finish or hand back.`,
 			if admitOn == nodev1.AdmitOnRequests {
 				logger.Printf("nodev1: admit_on: requests: a lease's CPU is admitted on its kind's learned request, capped at its declared limit; memory on its declared size")
 			}
-			vr, err := nodev1.ReadValidationReserve(capPath, nodev1.ValidationReserve{
-				CPUs: nodeRunValidationCPUs, MemGB: nodeRunValidationMemGB,
-				PersonCPUs: nodeRunValidationPersonCPUs, PersonMemGB: nodeRunValidationPersonMemGB, Kinds: nodeRunValidationKinds,
-			})
-			if err != nil {
-				return err
-			}
-			if len(vr.Kinds) > 0 && (vr.CPUs > 0 || vr.MemGB > 0) {
-				rt.ValidationKinds = vr.Kinds
-				rt.Scheduler.SetNamedReserve(nodev1.ValidationReserveName, scheduler.Capacity{CPUs: vr.CPUs, MemGB: vr.MemGB},
-					scheduler.Capacity{CPUs: vr.PersonCPUs, MemGB: vr.PersonMemGB})
-				r, p := rt.Scheduler.ReserveOf(nodev1.ValidationReserveName), rt.Scheduler.PersonShareOf(nodev1.ValidationReserveName)
-				logger.Printf("nodev1: reserve: %g cpus, %g GB kept for %s alone, %g cpus, %g GB of it for people's pull requests", r.CPUs, r.MemGB, strings.Join(vr.Kinds, ", "), p.CPUs, p.MemGB)
-			}
+			rt.ValidationKinds = nodeRunValidationKinds
 		}
 		rt.MacLane = nodeRunMacLane
 		if nodeRunMacLane {
@@ -267,7 +233,6 @@ runs, and finish or hand back.`,
 		if nodeRunMacLane && nodeRunSandbox {
 			return errors.New("mesh node run: --mac-lane and --sandbox both wire Runtime.Pods to a different runtime (the darwin Runtime, rootless podman): pass one, not both")
 		}
-		rt.Host, rt.Machine = nodeRunHost(logger)
 		rt.Actors = nodeRunActors
 		mode, err := supervisor.ParseMode(nodeRunSupervisor)
 		if err != nil {
@@ -466,65 +431,6 @@ func nodeRunSigstore(logger *log.Logger) *sigstore.Signer {
 	return s
 }
 
-// nodeRunHost is node.yaml's `host:` block (the legacy node's
-// HostConfig), reimplemented as nodev1.Host and a nodev1.MachineProbe
-// so the node backs off a hot or short-of-memory host too (Mesh v1
-// spec amendment, "A node backs off a hot host"; nodev1 may not import
-// internal/node itself, guard_test.go, so this package bridges the
-// two). LoadPerCoreMax and PackageTempMaxC carry straight across;
-// MinFreeMemory, a size or a percentage of total memory, is resolved
-// to bytes by HostConfig.MemoryFloor on the platform probe's one-off
-// read of total memory, when there is one — a size needs no total, and
-// a percentage with none read falls back to HostConfig's own default.
-// No `host:` block, or a failed node.yaml load, is a zero Host; the
-// command still starts. The probe is independent of node.yaml: it is
-// set whenever the platform has one (nil off Linux), since the gate
-// does nothing with zero thresholds.
-func nodeRunHost(logger *log.Logger) (nodev1.Host, nodev1.MachineProbe) {
-	var cfg node.HostConfig
-	if settings, err := node.LoadSettings(); err != nil {
-		logger.Printf("host: %v; no host thresholds from node.yaml", err)
-	} else {
-		cfg = settings.Host
-	}
-	probe := node.HostMachine()
-	host := nodev1.Host{LoadPerCoreMax: cfg.LoadPerCoreMax, PackageTempMaxC: cfg.PackageTempMaxC, CPUSomeAvg60Max: cfg.CPUSomeAvg60Max}
-	// a load threshold set with no pressure threshold takes the pressure
-	// default, so a host with PSI is judged by pressure (ADR-031)
-	if host.LoadPerCoreMax > 0 && host.CPUSomeAvg60Max == 0 {
-		host.CPUSomeAvg60Max = node.DefaultCPUSomeAvg60Max
-	}
-	if cfg.MinFreeMemory != "" {
-		var total uint64
-		if probe != nil {
-			if reading, err := probe.Read(); err == nil {
-				total = reading.MemTotal
-			}
-		}
-		host.MinFreeMemory = cfg.MemoryFloor(total)
-	}
-	if probe == nil {
-		return host, nil
-	}
-	return host, nodeRunMachineProbe{probe}
-}
-
-// nodeRunMachineProbe adapts the legacy node's MachineProbe (internal/node's
-// own MachineReading, which carries more than the host gate needs) to
-// nodev1.MachineProbe.
-type nodeRunMachineProbe struct {
-	probe node.MachineProbe
-}
-
-func (p nodeRunMachineProbe) Read() (nodev1.MachineReading, error) {
-	r, err := p.probe.Read()
-	return nodev1.MachineReading{
-		Load1: r.Load1, CPUs: r.CPUs, MemAvailable: r.MemAvailable,
-		PackageTempC: r.PackageTempC, HasTemp: r.HasTemp,
-		CPUSomeAvg10: r.CPUSomeAvg10, CPUSomeAvg60: r.CPUSomeAvg60, HasCPUPressure: r.HasCPUPressure,
-	}, err
-}
-
 // nodeRunSessionOf is --harness: the session a lease runs and the
 // Harnesses the node registers with Mesh (ADR-044's amendment,
 // "--harness codex"). claude-code, the default, is unchanged
@@ -705,15 +611,8 @@ func init() {
 	f.StringVar(&nodeRunRekorURL, "rekor-url", "", "the Rekor node tools' records are logged in (default $MESH_REKOR_URL, else node.yaml's sigstore.rekor_url)")
 	f.BoolVar(&nodeRunScheduler, "actors-scheduler", false, "the scheduler owns the node's capacity (ADR-044): leases hold their resources as scheduler leases, the node reports what is free on each take and runs up to --slots leases side by side (--slots 0: as many as its CPUs and memory hold)")
 	f.IntVar(&nodeRunAccountSlots, "account-slots", 0, "with --actors-scheduler, sessions at once per model account (0 is unbounded)")
-	f.Float64Var(&nodeRunAssistantCPUs, "assistant-reserve-cpus", 4, "with --actors-scheduler, CPUs kept for the assistant kinds alone (--assistant-kinds), admitted at once however full the node; at most a quarter of the node; node.yaml's v1.assistant_reserve.cpus wins")
-	f.Float64Var(&nodeRunAssistantMemGB, "assistant-reserve-mem-gb", 8, "with --actors-scheduler, memory in GB kept for the assistant kinds alone; at most a quarter of the node; node.yaml's v1.assistant_reserve.mem_gb wins")
 	f.StringVar(&nodeRunAdmitOn, "admit-on", nodev1.AdmitOnDeclared, "with --actors-scheduler, what a lease's own hold is admitted on: declared (its brief's declared size, as before) or requests (its CPU at its kind's learned request, its declared size still the hard cap; memory stays declared); node.yaml's v1.admit_on wins")
-	f.Float64Var(&nodeRunValidationCPUs, "validation-reserve-cpus", 0, "with --actors-scheduler, CPUs kept for the validation kinds alone (--validation-kinds): builds, plans, reviews and every other kind never take them, and validations also use the general room beyond them; 0 keeps no reserve; all reserves together are at most three quarters of the node; node.yaml's v1.validation_reserve.cpus wins")
-	f.Float64Var(&nodeRunValidationMemGB, "validation-reserve-mem-gb", 0, "with --actors-scheduler, memory in GB kept for the validation kinds alone; node.yaml's v1.validation_reserve.mem_gb wins")
-	f.Float64Var(&nodeRunValidationPersonCPUs, "validation-person-cpus", 0, "of the validation reserve, CPUs only people's pull request validations (validate_for=<repo>:person) may use; node.yaml's v1.validation_reserve.person_cpus wins")
-	f.Float64Var(&nodeRunValidationPersonMemGB, "validation-person-mem-gb", 0, "of the validation reserve, memory in GB only people's pull request validations may use; node.yaml's v1.validation_reserve.person_mem_gb wins")
-	f.StringSliceVar(&nodeRunValidationKinds, "validation-kinds", []string{"validate", "evaluate"}, "the kinds the validation reserve is kept for (short names); node.yaml's v1.validation_reserve.kinds wins")
-	f.StringSliceVar(&nodeRunAssistantKinds, "assistant-kinds", []string{"goal-chat", "assistant"}, "the kinds the assistant reserve is kept for (short names); none keeps no reserve; a dispatcher's lease always uses it; node.yaml's v1.assistant_reserve.kinds wins")
+	f.StringSliceVar(&nodeRunValidationKinds, "validation-kinds", []string{"validate", "evaluate"}, "the kinds never refused under sustained pressure (PressureGate.ValidationKinds)")
 	f.IntVar(&nodeRunDispatcherCap, "dispatcher-cap", nodev1.DefaultDispatcherCap, "the most sub-agents one assistant dispatcher lease runs at once; its kind's own cap is held to it, and asks past it wait in the dispatcher's queue; node.yaml's v1.dispatcher_cap wins")
 	f.BoolVar(&nodeRunActors, "actors", false, "run each lease as a job actor (ADR-044): it owns the lease's directory, room, grant and proxy, writes actor.json before each state change, releases everything however the lease ends, and hands back pod_killed a session killed from outside; a restarted node releases the actors it left")
 	f.StringVar(&nodeRunSupervisor, "supervisor", "off", "with --actors, the supervisor (ADR-044): off; warn (or report) logs quiet sessions and what the minute's reconcile finds; cancel escalates a quiet session, then hands it back stalled, and removes pods, job directories and grants no actor holds; tidy removes pods, job directories and grants no actor holds like cancel, but never escalates or stalls a quiet session, as warn does not either. Once running, node.yaml's `v1.supervisor` key is read live (ADR-044 amendment, 2026-11-09): editing it and sending SIGHUP (as `mesh node set` does for capacity) changes the mode in force on the next Look or Reconcile, with no restart")
