@@ -29,6 +29,7 @@ import (
 	"projectmesh.io/mesh-cli/internal/selfupdate"
 	"projectmesh.io/mesh-cli/internal/sigstore"
 	"projectmesh.io/mesh-cli/internal/supervisor"
+	"projectmesh.io/mesh-cli/internal/tripline"
 	"projectmesh.io/mesh-cli/internal/version"
 )
 
@@ -211,6 +212,7 @@ runs, and finish or hand back.`,
 			NoValidateDiagnosis: nodeRunValidateNoDiagnosis,
 			Once:                nodeRunOnce,
 			Logf:                logger.Printf,
+			Tripline:            nodeRunTripline(name, logger),
 		}
 		if nodeRunScheduler {
 			rt.Scheduler = scheduler.New(scheduler.Capacity{
@@ -464,6 +466,22 @@ func nodeRunSigstore(logger *log.Logger) *sigstore.Signer {
 	}
 	logger.Printf("sigstore: node tools sign their records through %s and log them in %s", fulcio, rekor)
 	return s
+}
+
+// nodeRunTripline is node.yaml's tripline: config (the legacy node's
+// Config.Tripline; node.LoadSettings already puts MESH_TRIPLINE_DSN in
+// force over its dsn at load), wired onto this run the same fail-soft
+// way every runtime wires a Reporter (tripline.Build): no dsn, or a
+// dsn this process cannot parse, is reporting off, never a reason to
+// refuse to start. A failed node.yaml load is the same as none set.
+func nodeRunTripline(slug string, logger *log.Logger) *tripline.Reporter {
+	var cfg tripline.Config
+	if settings, err := node.LoadSettings(); err != nil {
+		logger.Printf("tripline: %v; no tripline dsn from node.yaml", err)
+	} else {
+		cfg = settings.Tripline
+	}
+	return tripline.Build(cfg, slug, version.Resolved(), logger.Printf)
 }
 
 // nodeRunHost is node.yaml's `host:` block (the legacy node's

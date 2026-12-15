@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -1398,8 +1397,8 @@ func (r *Runtime) imageDigestOf(ctx context.Context) string {
 // providerRefused is whether err is Mesh refusing a usage report's
 // provider field as one it does not know.
 func providerRefused(err error) bool {
-	var me *meshapi.Error
-	return errors.As(err, &me) && me.Status == http.StatusBadRequest && strings.Contains(me.Message, `unknown field "provider"`)
+	field, ok := meshapi.RefusedField(err)
+	return ok && field == "provider"
 }
 
 // fail reports the lease failed with cause: work ends the job, any

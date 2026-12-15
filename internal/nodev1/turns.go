@@ -3,7 +3,6 @@ package nodev1
 import (
 	"context"
 	"errors"
-	"net/http"
 	"sync"
 
 	"projectmesh.io/mesh-cli/internal/meshapi"
@@ -236,10 +235,11 @@ func (r *Runtime) renewLease(ctx context.Context, leaseID string) (*meshapi.Rene
 	return resp, err
 }
 
-// refusedBody is Mesh refusing a request body it does not know.
+// refusedBody is Mesh refusing a request body it does not know: a 400
+// naming the field its strict decoding would not take.
 func refusedBody(err error) bool {
-	var e *meshapi.Error
-	return errors.As(err, &e) && e.Status == http.StatusBadRequest
+	_, ok := meshapi.RefusedField(err)
+	return ok
 }
 
 // leaseTurns is the turn ledger of the lease's session, nil for a lease
