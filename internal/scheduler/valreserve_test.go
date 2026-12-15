@@ -67,7 +67,7 @@ func TestPersonValidationsTakeTurnsByRepo(t *testing.T) {
 // draws the general room.
 func TestReservesAreBounded(t *testing.T) {
 	s := New(Capacity{CPUs: 64, MemGB: 200})
-	s.SetReserve(Capacity{CPUs: 4, MemGB: 8})
+	s.SetNamedReserve(AssistantReserve, Capacity{CPUs: 4, MemGB: 8}, Capacity{})
 	s.SetNamedReserve("validations", Capacity{CPUs: 60, MemGB: 190}, Capacity{})
 	if r := s.ReserveOf("validations"); r.CPUs != 44 || r.MemGB != 142 {
 		t.Fatalf("the validation reserve is %+v, want 44 cpus, 142 GB: three quarters less the assistant's", r)

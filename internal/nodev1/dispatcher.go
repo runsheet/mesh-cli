@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"sync"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"projectmesh.io/mesh-cli/internal/meshapi"
 )
@@ -32,6 +35,33 @@ import (
 // DefaultDispatcherCap is how many sub-agents a dispatcher runs at once
 // when neither its kind nor the node names a cap.
 const DefaultDispatcherCap = 4
+
+type nodeYAMLDispatcherCap struct {
+	V1 struct {
+		DispatcherCap *int `yaml:"dispatcher_cap"`
+	} `yaml:"v1"`
+}
+
+// ReadDispatcherCap is def, the cap `mesh node run`'s --dispatcher-cap
+// read, overridden by node.yaml's `v1.dispatcher_cap`; def itself when
+// the file or the key is missing.
+func ReadDispatcherCap(file string, def int) (int, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return def, nil
+		}
+		return def, err
+	}
+	var cfg nodeYAMLDispatcherCap
+	if err := yaml.Unmarshal(b, &cfg); err != nil {
+		return def, err
+	}
+	if cfg.V1.DispatcherCap != nil {
+		return *cfg.V1.DispatcherCap, nil
+	}
+	return def, nil
+}
 
 // finishAskTries bounds the finishes of one ask: one Mesh did not take
 // is left unacked, and comes back to the next lease.

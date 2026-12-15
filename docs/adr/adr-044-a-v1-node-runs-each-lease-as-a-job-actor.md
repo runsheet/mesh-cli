@@ -1641,3 +1641,61 @@ takes and finishes it, and nothing is handed back, `node_restart` or
 otherwise. `TestNodeUpgradeCountsOnlyLeasesTheNewProcessAdopted`
 (`internal/commands/nodeupgrade_test.go`) reports "2 of 2" for two
 hand-offs and one lease the new process started itself.
+
+## Amendment, 2026-12-15: the node's reserves and local take-gates for its own lease retire; lane admission untouched
+
+Goal `mesh-places-every-job-and-the-node-only-runs-it`, item 8. Every
+amendment above that carved local room out of the node ahead of a
+take, or refused a take on a local reading of its own — the assistant
+and validation reserves and their person share
+(2026-11-24's amendment), the host gate and its package-temperature
+backoff and the disk gate (2026-11-16's two amendments), the
+pressure gate's own admission refusal, and the gate-validation/build
+ordering with its aging (2026-12-06's and 2026-12-07's amendments) —
+is retired. Mesh's own `take` alone decides whether a lease is
+granted, on the free room that take itself reports; the node no
+longer refuses a take, waits for one, or draws a local reserve for one
+first. `internal/nodev1`'s own `assistantreserve.go` and
+`valreserve.go` (the assistant and validation reserves and their
+person share, and the kind lists that named which asks drew on them)
+are deleted whole, along with `Scheduler.SetReserve`/`Reserve`/
+`ReserveFree` — the assistant-only convenience wrappers built on
+`SetNamedReserve` — the host and disk probes' gates,
+`Ask.Build`/`Ask.Gate` and `Scheduler.BuildAging`, and the node.yaml
+flags and fields that configured any of them; all are gone with the
+local checks they drove. `SetNamedReserve` itself, the generic named-
+reserve primitive those wrappers called (with `ReserveOf`,
+`PersonShareOf`, `ReserveFreeOf` and `ReserveFreeFor`), is not gone —
+`internal/scheduler/reserves.go` is untouched by this amendment and
+still exports it, still exercised directly by
+`internal/scheduler/valreserve_test.go` — but it is left with no
+caller anywhere in `internal/nodev1` or `internal/commands` now that
+the reserves it served are deleted. `PressureGate`'s own method is
+renamed `Pressured` to say plainly that
+it only ever names a kind as paying for sustained pressure now, never
+refuses one — the one caller left is `freeze.go`'s `freezeCandidate`,
+choosing which already-running lease to pause under sustained host
+pressure, not whether to admit a new one.
+
+`run_suite`'s own lane admission — `reserveLanes`, `TakeAllYielding`,
+`admit.go` and `lanes.go`'s sizing of parallel test-shard room inside
+a lease a take has already granted — is unchanged by this amendment:
+it still draws its room from the `Scheduler`'s own ledger the same
+way, and still sees a lease as held the moment Mesh's take grants it.
+Giving that same ledger its own room ahead of time, so a validation's
+lanes are never admitted onto a node a build already filled, is goal
+`a-test-run-is-its-own-job-and-always-has-room`'s, not this item's.
+
+`TestALeaseStartsAtOnceDespiteARetiredReserveAndPressureCondition`
+(`internal/nodev1/retiredlocalgates_test.go`) offers a `build` lease
+sized to the scheduler's whole capacity, with no room to spare for a
+reserve that no longer exists, and a `PressureGate` proven — by two
+direct calls to `Pressured`, the first priming it at a real past
+timestamp already past `Settings.Sustained` and the second reading it
+at the real `time.Now()` the deleted admission call itself used — to
+be in the very state that call would once have refused this kind on;
+the lease still starts with no measurable local wait, finishes
+with no hand-back, and the scheduler's own `Free`/`Waiting` readings
+taken while it runs show its hold alone filling the ledger, with
+nothing left waiting behind it — the ledger lane admission reads
+unchanged.

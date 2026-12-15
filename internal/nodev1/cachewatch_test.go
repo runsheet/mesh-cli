@@ -12,6 +12,16 @@ import (
 	"projectmesh.io/mesh-cli/internal/resources"
 )
 
+// fakeDiskProbe is a DiskProbe with a free-bytes reading fixed in
+// advance.
+type fakeDiskProbe struct {
+	free uint64
+}
+
+func (f *fakeDiskProbe) FreeBytes(string) (uint64, error) {
+	return f.free, nil
+}
+
 func TestReadBuildCacheConfigDefaultsMaxGBToShareOfFreeSpace(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "node.yaml")

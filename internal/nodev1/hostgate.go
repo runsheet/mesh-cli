@@ -1,42 +1,5 @@
 package nodev1
 
-import (
-	"fmt"
-	"strings"
-)
-
-// hostGate and diskGate below judge the whole host alike for every
-// kind; pressure.go's PressureGate judges a single PSI reading by
-// kind instead, through PressurePriority's ranking rather than a
-// floor every kind shares (pressure.go's package doc has the detail).
-
-// Host is the floor past which the node backs off a hot or
-// short-of-memory host (Mesh v1 spec amendment, "A node backs off a hot
-// host", reimplemented from the legacy node's HostConfig since nodev1
-// may not import internal/node; guard_test.go). Each field left zero,
-// the default, never gates on that reading.
-type Host struct {
-	// LoadPerCoreMax is the load average per core past which the host is
-	// read as hot.
-	LoadPerCoreMax float64
-	// CPUSomeAvg60Max is the host's /proc/pressure/cpu `some` avg60 (a
-	// percentage) past which the host is read as hot. When the reading
-	// has CPU pressure and this is set, it judges the host in place of
-	// LoadPerCoreMax (ADR-031): load average counts tasks waiting on
-	// disk, locks and Postgres as well as CPU, so on dl360 it read 186
-	// on 96 cores (load/core 1.9, "hot") with the CPUs 91% idle and
-	// pressure at 11%, and the node took no lease for hours.
-	CPUSomeAvg60Max float64
-	// MinFreeMemory is the bytes of free memory at or under which the
-	// host is read as short of memory.
-	MinFreeMemory uint64
-	// PackageTempMaxC is the package thermal zone's reading, in degrees
-	// Celsius, past which the host is read as hot. Checked only when the
-	// reading's HasTemp is true; a probe that found no thermal zone
-	// never gates on it.
-	PackageTempMaxC float64
-}
-
 // MachineReading is one read of the host's load and memory.
 type MachineReading struct {
 	// Load1 is the 1-minute load average; PerCore divides it by CPUs.
@@ -82,89 +45,19 @@ type MachineReading struct {
 
 // HostProbe reads the host's full MachineReading once — load, memory,
 // CPU and memory pressure, package temperature, and the disk reading
-// at two paths, leasePath and cachePath — independent of hostGate's
-// simpler MachineProbe above. A failed read of one source never fails
-// the whole reading: that field comes back zero, its own Has flag
-// false, never an error (hostprobe_linux.go, hostprobe_other.go). The
-// runtime's once-a-minute monitor (WatchHost, runtime.go) is its one
-// caller.
+// at two paths, leasePath and cachePath. A failed read of one source
+// never fails the whole reading: that field comes back zero, its own
+// Has flag false, never an error (hostprobe_linux.go,
+// hostprobe_other.go). The runtime's once-a-minute monitor (WatchHost,
+// runtime.go) is its one caller.
 type HostProbe interface {
 	Read(leasePath, cachePath string) (MachineReading, error)
 }
 
-// PerCore is Load1 divided by CPUs; 0 when CPUs is 0, so a reading with
-// no core count never gates on load.
+// PerCore is Load1 divided by CPUs; 0 when CPUs is 0.
 func (m MachineReading) PerCore() float64 {
 	if m.CPUs <= 0 {
 		return 0
 	}
 	return m.Load1 / float64(m.CPUs)
-}
-
-// MachineProbe reads the host's current load and memory. A failed read
-// never gates: the node keeps its last judgement rather than guess from
-// an error.
-type MachineProbe interface {
-	Read() (MachineReading, error)
-}
-
-// hostGate is "" when the node may take a new lease, else why it may
-// not: Machine reads past Host.LoadPerCoreMax load per core, at or
-// under Host.MinFreeMemory free, or (with a reading that has one) past
-// Host.PackageTempMaxC degrees. Checked once per pass through Run's
-// take loop, before r.API.Take — never against a lease already running,
-// which is left to finish whatever the host does meanwhile. Nil Machine
-// never gates.
-func (r *Runtime) hostGate() string {
-	if r.Machine == nil {
-		return ""
-	}
-	reading, err := r.Machine.Read()
-	if err != nil {
-		return ""
-	}
-	if max := r.Host.CPUSomeAvg60Max; max > 0 && reading.HasCPUPressure {
-		if reading.CPUSomeAvg60 > max {
-			return fmt.Sprintf("host hot: cpu pressure %.1f%% over %.1f%%", reading.CPUSomeAvg60, max)
-		}
-	} else if max := r.Host.LoadPerCoreMax; max > 0 {
-		if per := reading.PerCore(); per > max {
-			return fmt.Sprintf("host hot: load/core %.2f over %.2f", per, max)
-		}
-	}
-	if floor := r.Host.MinFreeMemory; floor > 0 && reading.MemAvailable <= floor {
-		return fmt.Sprintf("host short of memory: %d bytes free, floor %d", reading.MemAvailable, floor)
-	}
-	if max := r.Host.PackageTempMaxC; max > 0 && reading.HasTemp && reading.PackageTempC > max {
-		return fmt.Sprintf("host hot: package %.1f°C over %.1f°C", reading.PackageTempC, max)
-	}
-	return ""
-}
-
-// noteHostGate logs a crossing only — entering a reason, or leaving one
-// ("") — never the same state twice running.
-func (r *Runtime) noteHostGate(reason string) {
-	r.mu.Lock()
-	changed := gateKind(reason) != gateKind(r.hostGateReason)
-	r.hostGateReason = reason
-	r.mu.Unlock()
-	if !changed {
-		return
-	}
-	if reason == "" {
-		r.logf("nodev1: host ok; taking leases again")
-		return
-	}
-	r.logf("nodev1: %s; taking no new lease", reason)
-}
-
-// gateKind is reason up to its first digit — "host hot: load/core ",
-// "host hot: cpu pressure " — so a reading that moves while the host
-// stays hot is not logged again (it was, every five seconds: 14,286
-// lines on dl360 since 2026-11-06).
-func gateKind(reason string) string {
-	if i := strings.IndexAny(reason, "0123456789"); i >= 0 {
-		return reason[:i]
-	}
-	return reason
 }

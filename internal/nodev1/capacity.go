@@ -3,7 +3,6 @@ package nodev1
 import (
 	"context"
 	"path"
-	"slices"
 	"time"
 
 	"projectmesh.io/mesh-cli/internal/meshapi"
@@ -45,35 +44,11 @@ func askOf(b *meshapi.Brief, lease *meshapi.Lease) scheduler.Ask {
 	}
 }
 
-// assistantKind is whether b is one of the kinds the node keeps its
-// reserve for (Runtime.AssistantKinds).
-func (r *Runtime) assistantKind(b *meshapi.Brief) bool {
-	if b == nil {
-		return false
-	}
-	if b.Dispatcher != nil {
-		// a dispatcher answers the assistant's asks (dispatcher.go)
-		return true
-	}
-	k := path.Base(b.Kind)
-	return slices.ContainsFunc(r.AssistantKinds, func(a string) bool { return path.Base(a) == k })
-}
-
-// leaseAsk is askOf for the node: an assistant kind's lease asks for the
-// reserve (scheduler.Ask.Reserved), takes no job slot — the reserve is
-// beside the slots — and does not hold the build cache, so neither a
-// full node nor a cache trim keeps it waiting (goal
-// one-assistant-dispatcher-per-org-answers-every-ask P1).
-//
-// A validation kind's lease draws the validation reserve first (P1 of
-// goal a-v1-node-reserves-room-for-validations-and-sizes-its-reserves-from-use;
-// reserveAsk), and keeps its slot and cache as before.
-//
-// What it holds of the node is its learned request (learnedrequest.go),
-// not the brief's declared resources, once its kind has run enough
-// measured leases to trust (goal a-job-is-sized-by-request-and-limit):
-// the lease's own hard cap (the sandbox's limitsOf(b.Resources)) is
-// unchanged either way.
+// leaseAsk is askOf for the node, admitted on its kind's learned
+// request (learnedrequest.go) in place of the brief's declared
+// resources once its kind has run enough measured leases to trust
+// (goal a-job-is-sized-by-request-and-limit): the lease's own hard cap
+// (the sandbox's limitsOf(b.Resources)) is unchanged either way.
 //
 // Which it holds is v1.admit_on (admiton.go): declared, the default,
 // holds the brief's declared resources as before; requests holds the
@@ -90,98 +65,7 @@ func (r *Runtime) leaseAsk(b *meshapi.Brief, lease *meshapi.Lease) scheduler.Ask
 		}
 		ask.CPUs = req.CPUs
 	}
-	if r.assistantKind(b) {
-		ask.Reserved, ask.Slot, ask.Cache = true, false, scheduler.CacheNone
-		return ask
-	}
-	return r.reserveAsk(b, ask)
-}
-
-// reserveOpen is whether the node keeps a reserve for its assistant
-// kinds with room left in it now.
-func (r *Runtime) reserveOpen() bool {
-	if r.Scheduler == nil || len(r.AssistantKinds) == 0 {
-		return false
-	}
-	f := r.Scheduler.ReserveFree()
-	return f.CPUs > 0 || f.MemGB > 0
-}
-
-// takeReserved names on tr the room the node keeps for its assistant
-// kinds, when it keeps any with room left (Mesh places one of them that
-// fits free and reserved together first); with reservedOnly — a hot
-// host, or no job slot free — the take offers that room alone, its
-// general free zero.
-//
-// The validation reserve is named beside it (goal
-// a-v1-node-reserves-room-for-validations-and-sizes-its-reserves-from-use
-// P1) while it has room and a job slot is free — a validation takes
-// one — but never on a hot host's take. A take names one reserved room
-// for all its kinds, so each reserve is named only while it has room
-// for the largest lease of its kinds the node has held (reserveNeed):
-// Mesh then never places one of them in the other's room.
-func (r *Runtime) takeReserved(tr *meshapi.TakeRequest, reservedOnly bool) {
-	noSlot := r.Scheduler != nil && r.Scheduler.Total().Slots > 0 && r.Scheduler.Free().Slots <= 0
-	var room meshapi.Capacity
-	var kinds []string
-	if r.reserveOpen() && r.reserveFits(scheduler.AssistantReserve) {
-		f := r.Scheduler.ReserveFree()
-		room.CPUs, room.MemGB = room.CPUs+f.CPUs, room.MemGB+f.MemGB
-		kinds = append(kinds, r.AssistantKinds...)
-	}
-	if !reservedOnly && !noSlot && len(r.ValidationKinds) > 0 && r.reserveFits(ValidationReserveName) {
-		// the rest of it alone: its person share is for a person's
-		// validation, and Mesh would place an automated one there too
-		f := r.Scheduler.ReserveFreeFor(ValidationReserveName, false)
-		room.CPUs, room.MemGB = room.CPUs+f.CPUs, room.MemGB+f.MemGB
-		kinds = append(kinds, r.ValidationKinds...)
-	}
-	if len(kinds) == 0 {
-		return
-	}
-	tr.Reserved = &room
-	tr.ReservedKinds = kinds
-	if reservedOnly || noSlot {
-		tr.Free = &meshapi.Capacity{}
-	}
-}
-
-// reserveFits is whether reserve name has room free now for the
-// largest lease of its kinds the node has held (any room, before it has
-// held one).
-func (r *Runtime) reserveFits(name string) bool {
-	if r.Scheduler == nil {
-		return false
-	}
-	f := r.Scheduler.ReserveFreeFor(name, false)
-	if f.CPUs <= 0 && f.MemGB <= 0 {
-		return false
-	}
-	r.mu.Lock()
-	need := r.reserveNeed[0]
-	if name == ValidationReserveName {
-		need = r.reserveNeed[1]
-	}
-	r.mu.Unlock()
-	return f.CPUs+1e-9 >= need.CPUs && f.MemGB+1e-9 >= need.MemGB
-}
-
-// noteReserveNeed keeps ask's room as its reserve's largest lease yet
-// (reserveFits).
-func (r *Runtime) noteReserveNeed(ask scheduler.Ask) {
-	i := -1
-	if ask.Reserved {
-		i = 0
-	} else if ask.Reserve == ValidationReserveName {
-		i = 1
-	}
-	if i < 0 {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	n := &r.reserveNeed[i]
-	n.CPUs, n.MemGB = max(n.CPUs, ask.CPUs), max(n.MemGB, ask.MemGB)
+	return ask
 }
 
 // holdCapacity takes the lease's room in the scheduler, waiting at most
@@ -191,7 +75,6 @@ func (r *Runtime) holdCapacity(ctx context.Context, b *meshapi.Brief, lease *mes
 		return nil, nil
 	}
 	ask := r.leaseAsk(b, lease)
-	r.noteReserveNeed(ask)
 	l, err := r.Scheduler.TryTake(ask)
 	if err == nil {
 		return l, nil
@@ -204,11 +87,7 @@ func (r *Runtime) holdCapacity(ctx context.Context, b *meshapi.Brief, lease *mes
 
 // waiterOf is ask as the holding report names a waiter.
 func waiterOf(ask scheduler.Ask) scheduler.Waiter {
-	w := scheduler.Waiter{Owner: ask.Owner, Reserve: ask.Reserve, Person: ask.Person, Repo: ask.Repo, CPUs: ask.CPUs, MemGB: ask.MemGB}
-	if ask.Reserved && w.Reserve == "" {
-		w.Reserve = scheduler.AssistantReserve
-	}
-	return w
+	return scheduler.Waiter{Owner: ask.Owner, Reserve: ask.Reserve, Person: ask.Person, Repo: ask.Repo, CPUs: ask.CPUs, MemGB: ask.MemGB}
 }
 
 // waitForSlot waits until the scheduler has a job slot free, so the node
@@ -223,11 +102,6 @@ func (r *Runtime) waitForSlot(ctx context.Context) {
 	for ctx.Err() == nil {
 		ch := r.Scheduler.Changed()
 		if !r.Scheduler.Trimming() && (r.Scheduler.Total().Slots <= 0 || r.Scheduler.Free().Slots > 0) {
-			return
-		}
-		// no slot, or a trim: the reserve still takes an assistant's
-		// lease, which holds neither (takeReserved offers it alone)
-		if r.reserveOpen() {
 			return
 		}
 		// a lease that lapses frees its slot without a change to wake on

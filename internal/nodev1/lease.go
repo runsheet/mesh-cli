@@ -157,12 +157,6 @@ func (r *Runtime) runLease(ctx context.Context, tk *meshapi.Take, room *schedule
 		r.handBack(id, meshapi.CauseCannotRun, "the node had no room for the lease: "+roomErr.Error(), "")
 		return
 	}
-	if r.Pressure != nil {
-		if reason := r.Pressure.Refuse(b.Kind, time.Now()); reason != "" {
-			r.handBack(id, meshapi.CauseCannotRun, "the node took no new lease of this kind: "+reason, "")
-			return
-		}
-	}
 	if reason := r.finishGateReason(b.Kind); reason != "" {
 		r.handBack(id, meshapi.CauseCannotRun, "the node took no new lease of this kind: "+reason, "")
 		return

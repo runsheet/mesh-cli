@@ -47,9 +47,6 @@ type Status struct {
 	DrainReason string     `json:"drain_reason,omitempty"`
 	DrainSince  *time.Time `json:"drain_since,omitempty"`
 	HandBackAt  *time.Time `json:"hand_back_at,omitempty"`
-	// DiskGate is the disk gate's current reason (diskgate.go), "" when
-	// the node takes leases freely.
-	DiskGate string `json:"disk_gate,omitempty"`
 	// Adopting is whether the node's start-up hand-off adoption
 	// (adopt.go's adoptHandoffs/adoptOne) is still in flight: true from
 	// before adoptHandoffs has read the leases directory, and while any
@@ -67,14 +64,13 @@ type Status struct {
 	// tick, or with no HostProbe set.
 	Host        MachineReading   `json:"host,omitempty"`
 	HostHistory []MachineReading `json:"host_history,omitempty"`
-	// Waiting are the asks waiting for the scheduler's room, each
-	// naming the reserve it waits on (goal
-	// a-v1-node-reserves-room-for-validations-and-sizes-its-reserves-from-use
-	// P5); Reserves each reserve's room and what it has free; Usage what
-	// each kind's leases used and how many ran at once (P3, usage.go).
-	Waiting  []WaitingStatus `json:"waiting,omitempty"`
-	Reserves []ReserveStatus `json:"reserves,omitempty"`
-	Usage    []KindUsage     `json:"usage,omitempty"`
+	// Waiting are the asks waiting for the scheduler's room — lane
+	// admission alone now (run_suite's reserveLanes/TakeAllYielding,
+	// admit.go/lanes.go); the node draws no reserve of its own for a
+	// lease it is given, so nothing but a lane ever waits here. Usage is
+	// what each kind's leases used and how many ran at once (usage.go).
+	Waiting []WaitingStatus `json:"waiting,omitempty"`
+	Usage   []KindUsage     `json:"usage,omitempty"`
 	// ToolCache is the node's Terraform plugin cache (toolcache.go):
 	// Bytes is every tenant's own cache dir combined, each one scoped
 	// to its tenant alone (never a lease's pod sharing another
@@ -176,17 +172,6 @@ type WaitingStatus struct {
 	MemGB   float64   `json:"mem_gb"`
 	Since   time.Time `json:"since"`
 	Why     string    `json:"why"`
-}
-
-// ReserveStatus is one reserve's room and what it has free.
-type ReserveStatus struct {
-	Name       string  `json:"name"`
-	CPUs       float64 `json:"cpus"`
-	MemGB      float64 `json:"mem_gb"`
-	FreeCPUs   float64 `json:"free_cpus"`
-	FreeMemGB  float64 `json:"free_mem_gb"`
-	PersonCPUs float64 `json:"person_cpus,omitempty"`
-	PersonMem  float64 `json:"person_mem_gb,omitempty"`
 }
 
 // LeaseStatus is one lease the node runs.
@@ -477,7 +462,7 @@ func (r *Runtime) Status() Status {
 	defer r.mu.Unlock()
 	s := Status{
 		PID: os.Getpid(), NodeID: r.nodeID, Name: r.Node.Name, Version: r.Node.Version,
-		Draining: r.drain, DrainReason: r.drainReason, DiskGate: r.diskGateReason,
+		Draining: r.drain, DrainReason: r.drainReason,
 		Adopting: r.Actors && (!r.adoptScanned || r.adoptPending > 0),
 		Leases:   []LeaseStatus{}, At: time.Now().UTC(),
 		ToolCache: toolCache,
@@ -508,7 +493,7 @@ func (r *Runtime) Status() Status {
 		s.Leases = append(s.Leases, ls)
 	}
 	sort.Slice(s.Leases, func(i, j int) bool { return s.Leases[i].Since.Before(s.Leases[j].Since) })
-	s.Waiting, s.Reserves = r.holding()
+	s.Waiting = r.holding()
 	s.Usage = r.usage.report()
 	s.RefusedHosts = r.refusedHostsLocked()
 	return s
@@ -562,9 +547,6 @@ func (s Status) DrainLines(now time.Time) []string {
 			}
 		}
 		out = append(out, line+".")
-	}
-	if s.DiskGate != "" {
-		out = append(out, "Disk: "+s.DiskGate+"; taking no new lease.")
 	}
 	if s.ToolCache.Bytes > 0 || s.ToolCache.Hits > 0 || s.ToolCache.Misses > 0 {
 		out = append(out, fmt.Sprintf("Terraform tool cache: %s, %d hit(s), %d miss(es).",

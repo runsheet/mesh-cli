@@ -3,7 +3,6 @@ package nodev1
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"path"
 	"strings"
 	"testing"
@@ -53,107 +52,6 @@ func TestHeartbeatCarriesTheHostReading(t *testing.T) {
 	want := hostToWire(reading)
 	if hb.Host == nil || *hb.Host != *want {
 		t.Fatalf("heartbeat host = %+v, want %+v", hb.Host, want)
-	}
-}
-
-// The host gate's new package-temperature check and the disk gate hold
-// a take back independently of each other -- each crossing logged once
-// entering and once leaving, never the other gate's reason -- and
-// neither ever touches a lease already running.
-func TestHostAndDiskGatesTogether(t *testing.T) {
-	var logs []string
-	disk := &fakeDiskProbe{free: 100 * (1 << 30)}
-	machine := &fakeMachine{reading: MachineReading{Load1: 1, CPUs: 4, PackageTempC: 50, HasTemp: true}}
-	r := &Runtime{Disk: disk, Machine: machine, Host: Host{PackageTempMaxC: 90}}
-	r.Logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
-	r.buildCacheConfig = BuildCacheConfig{MinFreeGB: 50}
-	lease := &running{jobID: "j-1", kind: "build", started: time.Now()}
-	r.leases.Put("l-1", lease)
-
-	match := func(label, kind, got, want string) {
-		t.Helper()
-		if want == "" {
-			if got != "" {
-				t.Fatalf("%s: %s = %q, want none", label, kind, got)
-			}
-			return
-		}
-		if !strings.Contains(got, want) {
-			t.Fatalf("%s: %s = %q, want it to contain %q", label, kind, got, want)
-		}
-	}
-	check := func(label, wantHost, wantDisk string) {
-		t.Helper()
-		match(label, "hostGate", r.hostGate(), wantHost)
-		r.noteHostGate(r.hostGate())
-		match(label, "diskGate", r.diskGate(), wantDisk)
-		r.noteDiskGate(r.diskGate())
-		if l, ok := r.leases.Get("l-1"); !ok || l != lease {
-			t.Fatalf("%s: the running lease was touched by the gates", label)
-		}
-	}
-	countContaining := func(sub string) int {
-		n := 0
-		for _, l := range logs {
-			if strings.Contains(l, sub) {
-				n++
-			}
-		}
-		return n
-	}
-
-	// quiet to start, and held quiet on a repeat: no log at all
-	check("quiet", "", "")
-	check("quiet again", "", "")
-	if n := len(logs); n != 0 {
-		t.Fatalf("quiet start logged %d line(s): %v", n, logs)
-	}
-
-	// temperature only: the host enters hot, disk stays quiet
-	machine.reading = MachineReading{Load1: 1, CPUs: 4, PackageTempC: 95, HasTemp: true}
-	check("temperature only", "host hot: package 95.0°C over 90.0°C", "")
-	if n := countContaining("host hot"); n != 1 {
-		t.Fatalf("after temperature only, %d host-hot log(s): %v", n, logs)
-	}
-	if n := countContaining("disk low"); n != 0 {
-		t.Fatalf("after temperature only, %d disk log(s), want none: %v", n, logs)
-	}
-
-	// disk only: temperature cools (host leaves), disk crosses (disk enters)
-	machine.reading = MachineReading{Load1: 1, CPUs: 4, PackageTempC: 50, HasTemp: true}
-	disk.free = 10 * (1 << 30)
-	check("disk only", "", "disk low at")
-	if n := countContaining("host ok"); n != 1 {
-		t.Fatalf("after disk only, %d host-ok log(s): %v", n, logs)
-	}
-	if n := countContaining("disk low"); n != 1 {
-		t.Fatalf("after disk only, %d disk-low log(s): %v", n, logs)
-	}
-
-	// both: temperature crosses again (host enters again); disk stays
-	// low (no new disk log)
-	machine.reading = MachineReading{Load1: 1, CPUs: 4, PackageTempC: 95, HasTemp: true}
-	check("both", "host hot: package 95.0°C over 90.0°C", "disk low at")
-	if n := countContaining("host hot"); n != 2 {
-		t.Fatalf("after both, %d host-hot log(s), want 2: %v", n, logs)
-	}
-	if n := countContaining("disk low"); n != 1 {
-		t.Fatalf("after both, %d disk-low log(s), want still 1: %v", n, logs)
-	}
-
-	// back under both
-	machine.reading = MachineReading{Load1: 1, CPUs: 4, PackageTempC: 50, HasTemp: true}
-	disk.free = 100 * (1 << 30)
-	check("back under both", "", "")
-	if n := countContaining("host ok"); n != 2 {
-		t.Fatalf("after back under both, %d host-ok log(s), want 2: %v", n, logs)
-	}
-	if n := countContaining("disk ok"); n != 1 {
-		t.Fatalf("after back under both, %d disk-ok log(s), want 1: %v", n, logs)
-	}
-
-	if l, ok := r.leases.Get("l-1"); !ok || l != lease {
-		t.Fatal("the running lease was touched by the gates")
 	}
 }
 
