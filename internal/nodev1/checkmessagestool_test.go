@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"projectmesh.io/mesh-cli/internal/mcptool"
 	"projectmesh.io/mesh-cli/internal/meshapi"
 	"projectmesh.io/mesh-cli/internal/nodetools"
+	"projectmesh.io/mesh-cli/internal/sandbox"
 )
 
 // toolNamed finds the one tool named name among tools, failing the
@@ -27,6 +30,168 @@ func toolNamed(t *testing.T, tools []mcptool.Tool, name string) mcptool.Tool {
 	}
 	t.Fatalf("no tool %q among %d", name, len(tools))
 	return mcptool.Tool{}
+}
+
+// checkMessagesSession signals started the moment Run is called — by
+// which point lease.go has already wired the lease's message gate
+// (mb.msgGate, set only once the session is about to run) — waits for
+// ready, then calls check_messages twice through its own node-tools
+// server entry, holding what each call answered for the test to check.
+type checkMessagesSession struct {
+	started chan struct{}
+	ready   chan struct{}
+	done    chan struct{}
+
+	first, second string
+	err1, err2    error
+}
+
+func (s *checkMessagesSession) Run(ctx context.Context, spec SessionSpec) (SessionResult, error) {
+	close(s.started)
+	<-s.ready
+	entry := spec.Servers[NodeToolsServer]
+	s.first, _, s.err1 = callTool(ctx, entry, nodetools.CheckMessagesTool, map[string]any{})
+	s.second, _, s.err2 = callTool(ctx, entry, nodetools.CheckMessagesTool, map[string]any{})
+	close(s.done)
+	return SessionResult{SessionID: "sess-check-messages", Text: "done"}, nil
+}
+
+// A kind naming check_messages is never handed back tool_unavailable:
+// unservedTool recognizes it the same as every other node tool
+// nodeTools can build (causes.go). The first call answers a message
+// queued while the session runs, the second — nothing left pending —
+// answers none.
+func TestCheckMessagesServesAQueuedMessageThroughTheSession(t *testing.T) {
+	sess := &checkMessagesSession{started: make(chan struct{}), ready: make(chan struct{}), done: make(chan struct{})}
+	g := newRig(t, sess)
+	ll := &logLines{t: t}
+	g.rt.Logf = ll.logf
+	job := g.offer(t, func(b *meshapi.Brief) {
+		b.FinishTool, b.FinishSchema = "", nil
+		b.NodeTools = []string{nodetools.CheckMessagesTool}
+	})
+	runDone := make(chan error, 1)
+	go func() { runDone <- g.rt.Run(context.Background()) }()
+	select {
+	case <-sess.started:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the session never started")
+	}
+	lease := g.fake.LeaseOf(job)
+
+	data, _ := json.Marshal(meshapi.MessageEvent{LeaseID: lease, JobID: job, Seq: 1, Text: "hello from mesh"})
+	waitFor(t, "the event stream", func() bool { return g.fake.Stream(meshapi.NodeEvent{Event: meshapi.EventMessage, Data: data}) > 0 })
+	waitFor(t, "the message reaches the mailbox", func() bool { return strings.Contains(ll.all(), "went to the session's mailbox") })
+	close(sess.ready)
+
+	select {
+	case <-sess.done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("check_messages was never called")
+	}
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the runtime did not stop")
+	}
+
+	if hb := g.fake.Calls("hand-back"); len(hb) != 0 {
+		t.Fatalf("the lease was handed back: %+v", hb)
+	}
+	if sess.err1 != nil || sess.err2 != nil {
+		t.Fatalf("check_messages errored: %v, %v", sess.err1, sess.err2)
+	}
+	if sess.first != `{"message":"hello from mesh"}` {
+		t.Fatalf("the first call answered %q", sess.first)
+	}
+	if sess.second != `{"message":null}` {
+		t.Fatalf("the second call answered %q", sess.second)
+	}
+}
+
+// callToolHTTP calls one tool with args on the node-tools server over
+// base, a plain HTTP root (a relay sidecar's own loopback, never a
+// unix socket — callTool's dial, above, is for that), the same way a
+// sidecar-routed session's mcp-relay would reach it through the
+// sidecar's forwarding (relaysidecar.Sidecar.ServeHTTP).
+func callToolHTTP(ctx context.Context, base, tool string, args map[string]any) (string, bool, error) {
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args}})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/mcp/"+NodeToolsServer, strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", false, err
+	}
+	defer resp.Body.Close()
+	var ans struct {
+		Result *struct {
+			Content []struct{ Text string } `json:"content"`
+			IsError bool                    `json:"isError"`
+		} `json:"result"`
+		Error *struct{ Message string } `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&ans); err != nil {
+		return "", false, err
+	}
+	if ans.Error != nil {
+		return "", false, fmt.Errorf("%s", ans.Error.Message)
+	}
+	var text strings.Builder
+	for _, c := range ans.Result.Content {
+		text.WriteString(c.Text)
+	}
+	return text.String(), ans.Result.IsError, nil
+}
+
+// Through a relay sidecar, check_messages is reached over the
+// sidecar's loopback (Sidecar.ServeHTTP's own route for the node
+// tools server), not a mounted socket — the same route the Stop and
+// message hooks use. The message and the tool calls answer the same
+// as a lease with no sidecar (TestCheckMessagesServesAQueuedMessageThroughTheSession).
+func TestCheckMessagesServesAQueuedMessageThroughTheSidecar(t *testing.T) {
+	g, sb, _ := sidecarRig(t)
+	ll := &logLines{t: t}
+	g.rt.Logf = ll.logf
+	agent := hostAgent(t, filepath.Join(t.TempDir(), "claude"), "")
+
+	var job string
+	var first, second string
+	var err1, err2 error
+	sb.Agent = func(ctx context.Context, spec sandbox.AgentSpec) (sandbox.Exit, error) {
+		lease := g.fake.LeaseOf(job)
+		data, _ := json.Marshal(meshapi.MessageEvent{LeaseID: lease, JobID: job, Seq: 1, Text: "hello from the sidecar"})
+		if g.fake.Stream(meshapi.NodeEvent{Event: meshapi.EventMessage, Data: data}) == 0 {
+			t.Error("the message did not stream")
+		}
+		waitFor(t, "the message reaches the mailbox", func() bool { return strings.Contains(ll.all(), "went to the session's mailbox") })
+
+		base := "http://127.0.0.1:" + strconv.Itoa(g.rt.gitBridgePort)
+		first, _, err1 = callToolHTTP(ctx, base, nodetools.CheckMessagesTool, map[string]any{})
+		second, _, err2 = callToolHTTP(ctx, base, nodetools.CheckMessagesTool, map[string]any{})
+		return agent(ctx, spec)
+	}
+	job = g.offer(t, func(b *meshapi.Brief) {
+		b.FinishTool, b.FinishSchema = "", nil
+		b.NodeTools = []string{nodetools.CheckMessagesTool}
+	})
+	run(t, g, context.Background())
+
+	if n := len(g.fake.Calls("finish")); n != 1 {
+		t.Fatalf("%d finishes; hand-backs %+v", n, g.fake.Calls("hand-back"))
+	}
+	if err1 != nil || err2 != nil {
+		t.Fatalf("check_messages errored: %v, %v", err1, err2)
+	}
+	if first != `{"message":"hello from the sidecar"}` {
+		t.Fatalf("the first call answered %q", first)
+	}
+	if second != `{"message":null}` {
+		t.Fatalf("the second call answered %q", second)
+	}
 }
 
 // A queued message reaches a harness with no PreToolUse/PostToolUse

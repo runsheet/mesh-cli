@@ -93,7 +93,7 @@ func (e *frozenTooLongError) Error() string {
 func unservedTool(b *meshapi.Brief) string {
 	for _, name := range b.NodeTools {
 		switch {
-		case isEndTool(name), slices.Contains([]string{nodetools.PushTool, nodetools.RunSuiteTool, nodetools.ApplyOntoTool, nodetools.SignReleaseTool, EscalateTool, RequestTimeTool}, name):
+		case isEndTool(name), slices.Contains([]string{nodetools.PushTool, nodetools.RunSuiteTool, nodetools.StopSuiteTool, nodetools.ApplyOntoTool, nodetools.SignReleaseTool, nodetools.CheckMessagesTool, EscalateTool, RequestTimeTool}, name):
 		default:
 			return name
 		}

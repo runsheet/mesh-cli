@@ -1194,3 +1194,68 @@ func TestAdoptedLeaseServesApplyOnto(t *testing.T) {
 		return len(g.fake.Calls("finish")) > 0
 	})
 }
+
+// check_messages is reattached across a restart too (adoptedNodeTools,
+// adoptOne's own message gate): a message delivered straight to an
+// adopted lease's mailbox is handed over the first time check_messages
+// is called on the adopted lease's node socket, and none the second
+// time, the same as a lease no restart ever touched
+// (TestCheckMessagesServesAQueuedMessageThroughTheSession).
+func TestAdoptedLeaseServesCheckMessages(t *testing.T) {
+	g := newRig(t, nil)
+
+	leaseID, brief := mintLease(t, g, func(b *meshapi.Brief) {
+		b.FinishTool = "submit"
+		b.NodeTools = []string{nodetools.CheckMessagesTool}
+	})
+
+	sidecarDir := socketDir(t, "sidecar")
+	startFakeSidecarControl(t, sidecarDir)
+
+	dir := g.rt.leaseDir(leaseID)
+	workspace := filepath.Join(dir, "work")
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		t.Fatalf("making the adopted lease's workspace: %v", err)
+	}
+
+	writeHandoffFixture(t, g, leaseID, &handoffState{Brief: brief, SidecarDir: sidecarDir})
+
+	g.rt.adoptHandoffs(context.Background())
+
+	nodeSocket := filepath.Join(sidecarDir, relayNodeSocket)
+	waitFor(t, "the adopted lease's node socket", func() bool {
+		_, err := os.Stat(nodeSocket)
+		return err == nil
+	})
+
+	g.rt.deliverMessage(leaseID, meshapi.MessageEvent{LeaseID: leaseID, JobID: brief.JobID, Seq: 1, Text: "hello after the restart"}, "test")
+
+	var first, second rpcToolCallResult
+	postNodeSocket(t, nodeSocket, sessionproxy.Prefix+NodeToolsServer,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_messages","arguments":{}}}`, &first)
+	postNodeSocket(t, nodeSocket, sessionproxy.Prefix+NodeToolsServer,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"check_messages","arguments":{}}}`, &second)
+
+	for _, res := range []rpcToolCallResult{first, second} {
+		if res.Error != nil {
+			t.Fatalf("check_messages over the adopted lease's node socket answered the refusal %+v, want a run result", res.Error)
+		}
+		if res.Result.IsError {
+			t.Fatalf("check_messages refused: %+v", res.Result.Content)
+		}
+	}
+	if len(first.Result.Content) != 1 || first.Result.Content[0].Text != `{"message":"hello after the restart"}` {
+		t.Fatalf("the first call answered %+v", first.Result.Content)
+	}
+	if len(second.Result.Content) != 1 || second.Result.Content[0].Text != `{"message":null}` {
+		t.Fatalf("the second call answered %+v", second.Result.Content)
+	}
+
+	// finish the lease cleanly, as a session's own submit would, so
+	// nothing of adoptOne's goroutine races the test's own clean-up.
+	driveObserve(t, nodeSocket, "conform", `{"id":3,"method":"tools/call","params":{"name":"submit"}}`,
+		`{"id":3,"result":{"content":[{"type":"text","text":"{\"ok\":true}"}]}}`)
+	waitFor(t, "the adopted lease to finish", func() bool {
+		return len(g.fake.Calls("finish")) > 0
+	})
+}

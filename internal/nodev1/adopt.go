@@ -375,11 +375,20 @@ func (r *Runtime) adoptOne(ctx context.Context, id, dir string, st *handoffState
 		return
 	}
 	gate := r.openStopGate(b, nodeSock, fin, hb, rec)
+	// the message gate, same as a fresh lease's (lease.go): without it
+	// check_messages' mb.msgGate is permanently nil, answering no
+	// message ever, even one the adopted lease's own renewal or event
+	// stream later queues.
+	msgGate := r.openMessageGate(id, nodeSock)
+	mb.msgGate = msgGate
 
 	node := &relaysidecar.Node{Proxy: np, Observe: fin.observe, Security: r.securityReporter(id), Canary: v.canary(), Logf: r.logf, Renew: renew,
 		Access: func(rec meshapi.AccessRecord) { r.keepAccess(id, rec) }}
 	if gate != nil {
 		node.Stop = gate.handler()
+	}
+	if msgGate != nil {
+		node.Message = msgGate.handler()
 	}
 	if st.EgressControl != "" {
 		if !egressAlive(st.EgressPID) {
@@ -414,6 +423,9 @@ func (r *Runtime) adoptOne(ctx context.Context, id, dir string, st *handoffState
 	defer node.Close()
 	if gate != nil {
 		a.Hold("the stop gate", func() error { gate.close(); return nil })
+	}
+	if msgGate != nil {
+		a.Hold("the message gate", func() error { msgGate.close(); return nil })
 	}
 
 	if n, err := r.pastOffset(id, st.AgentStdoutOffset); err != nil {
@@ -534,7 +546,8 @@ func restoreTurnLedger(ht *handoffTurns) *turnLedger {
 // whose steps run in the lease's own pod (podsuites.go) -- never stopped
 // by the hand-off, only never reattached before now (adoptedTools), and
 // apply_onto, whose own git grant adoptOne reconstructs on the new
-// session's tokens before adoptedTools is called. The rest stay
+// session's tokens before adoptedTools is called, and check_messages,
+// whose mailbox adoptOne rebuilds fresh (adoptOne). The rest stay
 // unserved after a restart, each needing what only the process that
 // started the lease held: request_time its time budget, escalate its
 // harness, which read the mailbox the escalation is left in, and
@@ -542,7 +555,7 @@ func restoreTurnLedger(ht *handoffTurns) *turnLedger {
 // those after a restart is told the node does not have it, where before
 // every node tool was answered 404.
 var adoptedNodeTools = []string{nodetools.ResultTool, nodetools.HandBackTool, nodetools.ProgressTool, nodetools.PushTool,
-	nodetools.RunSuiteTool, nodetools.StopSuiteTool, nodetools.ApplyOntoTool}
+	nodetools.RunSuiteTool, nodetools.StopSuiteTool, nodetools.ApplyOntoTool, nodetools.CheckMessagesTool}
 
 // adoptedTools are the adopted lease's node tools (adoptedNodeTools of
 // the kind's), the kind's tool slots applied as at a fresh start

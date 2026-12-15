@@ -132,7 +132,11 @@ func (r *Runtime) nodeTools(b *meshapi.Brief, grant *gitrelay.Grant, workspace s
 				r.logf("nodev1: lease %s: the kind names node tool %q with no mailbox to check", b.LeaseID, name)
 				continue
 			}
-			out = append(out, (&nodetools.CheckMessages{Pending: mb.msgGate.take}).Tool())
+			// mb.msgGate is not yet set when nodeTools builds this tool
+			// (lease.go opens the gate after nodeTools returns), so the
+			// gate is read fresh on each call rather than bound now,
+			// while it is still nil.
+			out = append(out, (&nodetools.CheckMessages{Pending: func() (string, bool) { return mb.msgGate.take() }}).Tool())
 		case EscalateTool:
 			// the lease's own session's, by the harness its brief names
 			// (harnessroute.go)
