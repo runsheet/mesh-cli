@@ -404,6 +404,51 @@ func TestCodexSessionWritesItsStopHookToConfigToml(t *testing.T) {
 	}
 }
 
+// A CodexSession whose settings carry no Stop hook — a thread's own
+// settings (messageGate.settings, which names only PreToolUse and
+// PostToolUse) or nil, neither with a "hooks.Stop" entry
+// stopHookCommandOf reads — writes no CODEX_HOME directory under its
+// workspace and sets no CODEX_HOME in the process env it hands the
+// session: today's Codex behavior, with no Stop-hook enforcement
+// wired, is unchanged.
+func TestCodexSessionWithNoStopHookWritesNoCodexHome(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		settings map[string]any
+	}{
+		{"nil settings", nil},
+		{"a thread's message-only settings", (&messageGate{path: filepath.Join(t.TempDir(), "h")}).settings("mesh")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeAppServer{}
+			var gotEnv []string
+			inPod := func(ctx context.Context, argv, env []string, stdin io.Reader, stdout, stderr io.Writer) error {
+				gotEnv = env
+				return fake.run(ctx, argv, env, stdin, stdout, stderr)
+			}
+			c := &CodexSession{Binary: "codex", Logf: t.Logf}
+			workspace := t.TempDir()
+			spec := SessionSpec{
+				Workspace: workspace, Prompt: "do the job", Model: "gpt-6-sol",
+				InPod: inPod, Settings: tc.settings,
+			}
+
+			if _, err := c.Run(context.Background(), spec); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := os.Stat(filepath.Join(workspace, codexHomeDirName)); !os.IsNotExist(err) {
+				t.Fatalf("codex home dir: stat err %v, want IsNotExist", err)
+			}
+			for _, e := range gotEnv {
+				if strings.HasPrefix(e, "CODEX_HOME=") {
+					t.Fatalf("the session's env carries %q, want no CODEX_HOME", e)
+				}
+			}
+		})
+	}
+}
+
 // codexStopHookSession runs the real CodexSession against a fake `codex
 // app-server` that answers one turn with prose and, right after its
 // turn.completed, drives the Stop gate's socket through RunStopHook
