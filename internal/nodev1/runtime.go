@@ -381,6 +381,15 @@ type Runtime struct {
 	// PressurePoll is how often watchPressure reads Pressure to decide
 	// whether to freeze or thaw a lease; 5s when zero.
 	PressurePoll time.Duration
+	// FinishRetryEvery is how often report (lease.go's keepFinishing)
+	// retries a Finish Mesh refused for any reason but a stale
+	// generation or the lease being gone — most often a 400 naming a
+	// field Mesh's own schema does not know yet, the node ahead of a
+	// Mesh deploy (goal a-finished-jobs-result-is-never-lost): the
+	// lease is held and its kind gated (finishGateReason, below) from
+	// taking a new lease until a retry succeeds, so the session's one
+	// result is neither lost nor finished twice. A minute when zero.
+	FinishRetryEvery time.Duration
 
 	// HostProbe, when set, reads the host's load, memory and CPU
 	// pressure, package temperature, and disk at the lease path
@@ -477,6 +486,14 @@ type Runtime struct {
 	// diskGateReason is the disk gate's current reason, "" when open, so
 	// noteDiskGate logs only a crossing, never the same state twice
 	diskGateReason string
+	// finishGates are the job kinds currently refused a new take because
+	// a held lease's Finish is refused and not yet retried successfully
+	// (lease.go's keepFinishing/setFinishGate/clearFinishGate), keyed by
+	// kind, under mu like hostGateReason. Not a lease's own in-flight
+	// state (ADR-044's leases registry already holds that): a kind
+	// outlives any one lease, and a lease held open by a retry is still
+	// in leases the whole time.
+	finishGates map[string]string
 	// hostReading is HostProbe's last reading, and hostHistory the last
 	// 60 of them kept, oldest first (WatchHost); the zero value and nil
 	// before the first tick, or with no HostProbe set. hostRead is true
@@ -935,6 +952,13 @@ func (r *Runtime) backoff() time.Duration {
 		return r.Backoff
 	}
 	return 5 * time.Second
+}
+
+func (r *Runtime) finishRetryEvery() time.Duration {
+	if r.FinishRetryEvery > 0 {
+		return r.FinishRetryEvery
+	}
+	return time.Minute
 }
 
 func (r *Runtime) sleep(ctx context.Context, d time.Duration) {

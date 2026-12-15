@@ -125,6 +125,7 @@ var mapsAllowed = map[string]string{
 	"Runtime.accounts":       "a model account's standing, read across its leases for the heartbeat",
 	"Runtime.ModelUpstreams": "configuration, set once before Run: the model relay's origins by provider",
 	"Runtime.Sessions":       "configuration, set once before Run: the harness registry, a session by harness name",
+	"Runtime.finishGates":    "a job kind refused at Finish and not yet retried successfully, read across its leases (keepFinishing, lease.go); no lease's own state, since a kind outlives any one lease",
 }
 
 // Actors own everything (ADR-044, Mesh v1 PR 3.9): the node keeps no

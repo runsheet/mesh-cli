@@ -26,6 +26,7 @@ import (
 	"projectmesh.io/mesh-cli/internal/sandbox"
 	"projectmesh.io/mesh-cli/internal/scheduler"
 	"projectmesh.io/mesh-cli/internal/sessionproxy"
+	"projectmesh.io/mesh-cli/internal/tripline"
 )
 
 // What a job actor holds of work's, by name.
@@ -155,6 +156,10 @@ func (r *Runtime) runLease(ctx context.Context, tk *meshapi.Take, room *schedule
 			r.handBack(id, meshapi.CauseCannotRun, "the node took no new lease of this kind: "+reason, "")
 			return
 		}
+	}
+	if reason := r.finishGateReason(b.Kind); reason != "" {
+		r.handBack(id, meshapi.CauseCannotRun, "the node took no new lease of this kind: "+reason, "")
+		return
 	}
 
 	// what the lease's relay sees reaches Mesh, flushed once the lease
@@ -1294,22 +1299,100 @@ func (r *Runtime) report(id string, b *meshapi.Brief, o outcome) (end actor.End)
 		result, _ = json.Marshal(map[string]string{"text": clip(o.result.Text, 16<<10)})
 	}
 	result = withinBodyLimit(result, func(format string, args ...any) { r.logf("nodev1: lease %s: "+format, append([]any{id}, args...)...) })
-	st, err := r.API.Finish(ctx, id, meshapi.FinishRequest{
+	req := meshapi.FinishRequest{
 		Result: result, SessionRef: o.result.SessionID, Evidence: o.evidence,
 		Harness: cmp.Or(o.harness, "claude-code"), HarnessVersion: o.harnessVersion, Model: o.model,
 		Route: o.route, MeshCLIVersion: r.Node.Version, ImageDigest: r.imageDigestOf(ctx), Tools: b.NodeTools,
 		Generation: b.LeaseN,
-	})
-	if meshapi.GenerationRefused(err) {
+	}
+	st, err := r.API.Finish(ctx, id, req)
+	switch {
+	case meshapi.GenerationRefused(err):
 		r.logf("nodev1: lease %s: finish refused: generation %d is no longer the lease's; not retried", id, b.LeaseN)
 		return actor.End{Report: actor.ReportFinish, Reason: err.Error()}
-	}
-	if err != nil {
+	case meshapi.LeaseGone(err):
 		r.logf("nodev1: lease %s: finish: %v", id, err)
 		return actor.End{Report: actor.ReportFinish, Reason: err.Error()}
+	case err != nil:
+		st, err = r.keepFinishing(id, b, req, err)
+		if err != nil {
+			r.logf("nodev1: lease %s: finish: %v; not retried", id, err)
+			return actor.End{Report: actor.ReportFinish, Reason: err.Error()}
+		}
 	}
 	r.logf("nodev1: lease %s finished; job %s is %s", id, st.JobID, st.Status)
 	return actor.End{Report: actor.ReportFinish}
+}
+
+// keepFinishing retries a Finish Mesh refused for a reason other than a
+// stale generation or the lease being gone — most often a 400 naming a
+// field Mesh's own schema does not know yet, the node ahead of a Mesh
+// deploy. It holds the lease (the caller, report, is still running, so
+// nothing releases it) and gates b.Kind from a new take
+// (setFinishGate/clearFinishGate) until Mesh accepts the same request,
+// retrying every finishRetryEvery with no deadline of its own: losing
+// the session's one result would be worse than a node that looks stuck.
+// Exactly one Tripline event fires for the whole refused episode,
+// naming the refused field (when Mesh named one) and this node, never
+// once an attempt. A retry that comes back with a stale generation or
+// the lease gone stops retrying at once, same as the first attempt
+// would have.
+func (r *Runtime) keepFinishing(id string, b *meshapi.Brief, req meshapi.FinishRequest, err error) (*meshapi.JobState, error) {
+	reason := fmt.Sprintf("lease %s: finish refused: %v", id, err)
+	if field, ok := meshapi.RefusedField(err); ok {
+		reason = fmt.Sprintf("lease %s: finish refused an unknown field %q", id, field)
+	}
+	r.setFinishGate(b.Kind, reason)
+	defer r.clearFinishGate(b.Kind)
+	if r.Tripline != nil {
+		r.Tripline.Report(tripline.FinishRefused, err, tripline.Fields{ItemID: b.JobID})
+		r.Tripline.Flush(5 * time.Second)
+	}
+	t := time.NewTicker(r.finishRetryEvery())
+	defer t.Stop()
+	for {
+		<-t.C
+		ctx, cancel := context.WithTimeout(context.Background(), reportTimeout)
+		st, err := r.API.Finish(ctx, id, req)
+		cancel()
+		switch {
+		case err == nil:
+			r.logf("nodev1: lease %s: finish retried; no longer refused", id)
+			return st, nil
+		case meshapi.GenerationRefused(err), meshapi.LeaseGone(err):
+			return st, err
+		default:
+			r.logf("nodev1: lease %s: finish retry: %v", id, err)
+		}
+	}
+}
+
+// finishGateReason is "" when kind may take a new lease, else why a
+// held lease's Finish is refused and not yet retried successfully
+// (keepFinishing, above).
+func (r *Runtime) finishGateReason(kind string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.finishGates[kind]
+}
+
+// setFinishGate keeps kind from taking a new lease while reason stands.
+func (r *Runtime) setFinishGate(kind, reason string) {
+	r.mu.Lock()
+	if r.finishGates == nil {
+		r.finishGates = map[string]string{}
+	}
+	r.finishGates[kind] = reason
+	r.mu.Unlock()
+	r.logf("nodev1: %s; taking no new lease of this kind until it is retried", reason)
+}
+
+// clearFinishGate lifts kind's gate once keepFinishing's retry succeeds.
+func (r *Runtime) clearFinishGate(kind string) {
+	r.mu.Lock()
+	delete(r.finishGates, kind)
+	r.mu.Unlock()
+	r.logf("nodev1: kind %s: finish no longer refused; taking new leases of it again", kind)
 }
 
 // postAccess posts the relay's AccessRecords of the lease to Mesh.

@@ -59,11 +59,17 @@ const (
 	SandboxBroken Class = "sandbox_broken"
 	// SessionFailed is a session that ended without success.
 	SessionFailed Class = "session_failed"
+	// FinishRefused is Mesh refusing a lease's Finish for a reason other
+	// than a stale generation or the lease being gone — most often a
+	// field Mesh's own schema does not know yet, the node ahead of a
+	// Mesh deploy: the lease is held and retried rather than lost (goal
+	// a-finished-jobs-result-is-never-lost).
+	FinishRefused Class = "finish_refused"
 )
 
 // Classes is every Class, in order.
 func Classes() []Class {
-	return []Class{Infrastructure, HarnessUnavailable, SandboxBroken, SessionFailed}
+	return []Class{Infrastructure, HarnessUnavailable, SandboxBroken, SessionFailed, FinishRefused}
 }
 
 // Valid says whether c is one of Classes.
