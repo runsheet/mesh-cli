@@ -307,6 +307,12 @@ func TestNodeUpgradeReportsTheAdoptedCountOnlyAfterAdoptionCompletes(t *testing.
 		{LeaseID: "lse_a", JobID: "job_a", Adoptable: true},
 		{LeaseID: "lse_b", JobID: "job_b", Adoptable: true},
 	}}
+	// the new process's own status, with Adopted set: adoptOne's own
+	// mark (adopt.go), what reportAdoption must count.
+	after := []nodev1.LeaseStatus{
+		{LeaseID: "lse_a", JobID: "job_a", Adopted: true},
+		{LeaseID: "lse_b", JobID: "job_b", Adopted: true},
+	}
 	var calls int32
 	var ready atomic.Bool
 	u.V1Status = func() (nodev1.Status, bool) {
@@ -316,7 +322,7 @@ func TestNodeUpgradeReportsTheAdoptedCountOnlyAfterAdoptionCompletes(t *testing.
 		if !ready.Load() {
 			return nodev1.Status{PID: 222, Adopting: true}, true
 		}
-		return nodev1.Status{PID: 222, Adopting: false, Leases: before.Leases}, true
+		return nodev1.Status{PID: 222, Adopting: false, Leases: after}, true
 	}
 
 	done := make(chan error, 1)
@@ -344,6 +350,49 @@ func TestNodeUpgradeReportsTheAdoptedCountOnlyAfterAdoptionCompletes(t *testing.
 		t.Fatal("run never returned once adoption completed")
 	}
 	if !strings.Contains(out.String(), "adopted 2 of 2 lease(s)") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}
+
+// A lease the new process started itself, fresh, right after the
+// restart is not one it adopted from a hand-off: reportAdoption's
+// count must not mistake len(st.Leases) for the adopted count, or a
+// node with two hand-offs and one such fresh lease would report
+// "adopted 3 of 2" -- more adopted than were ever left running.
+func TestNodeUpgradeCountsOnlyLeasesTheNewProcessAdopted(t *testing.T) {
+	noDrain(t)
+	u, _, _ := upgradeFixture(t)
+	out := &syncBuf{}
+	u.Out = out
+	u.V1AdoptPoll = 5 * time.Millisecond
+	u.V1AdoptTimeout = 5 * time.Second
+
+	before := nodev1.Status{PID: 111, Leases: []nodev1.LeaseStatus{
+		{LeaseID: "lse_a", JobID: "job_a", Adoptable: true},
+		{LeaseID: "lse_b", JobID: "job_b", Adoptable: true},
+	}}
+	// the new process's status: the two hand-offs it adopted, Adopted
+	// set, beside a third lease it took fresh itself, Adopted false.
+	after := []nodev1.LeaseStatus{
+		{LeaseID: "lse_a", JobID: "job_a", Adopted: true},
+		{LeaseID: "lse_b", JobID: "job_b", Adopted: true},
+		{LeaseID: "lse_c", JobID: "job_c", Adopted: false},
+	}
+	var calls int32
+	u.V1Status = func() (nodev1.Status, bool) {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			return before, true
+		}
+		return nodev1.Status{PID: 222, Adopting: false, Leases: after}, true
+	}
+
+	if err := u.run(context.Background(), "", fakeBinary(t, "mesh v9.9.9"), false); err != nil {
+		t.Fatalf("upgrade: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "adopted 2 of 2 lease(s)") {
+		t.Fatalf("output:\n%s, want it to report 2 of 2 (the two hand-offs), not 3 of 2 (counting the fresh lease too)", out.String())
+	}
+	if strings.Contains(out.String(), "adopted 3 of 2") {
 		t.Fatalf("output:\n%s", out.String())
 	}
 }

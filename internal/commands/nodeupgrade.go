@@ -169,10 +169,12 @@ type nodeUpgrade struct {
 }
 
 // defaultV1AdoptPoll and defaultV1AdoptTimeout are run's defaults for
-// polling the new process's status after a v1 node's restart.
+// polling the new process's status after a v1 node's restart. The old
+// process first waits up to a take's own long poll (25s) for the take in
+// flight to answer before it writes its hand-offs and exits.
 const (
 	defaultV1AdoptPoll    = 200 * time.Millisecond
-	defaultV1AdoptTimeout = 30 * time.Second
+	defaultV1AdoptTimeout = 60 * time.Second
 )
 
 // defaultNodeUpgrade builds a nodeUpgrade for the Mesh v1 node running
@@ -333,7 +335,12 @@ func (u *nodeUpgrade) reportAdoption(ctx context.Context, beforePID, adoptableBe
 	deadline := time.Now().Add(timeout)
 	for {
 		if st, ok := u.V1Status(); ok && st.PID != beforePID && !st.Adopting {
-			adopted := len(st.Leases)
+			adopted := 0
+			for _, l := range st.Leases {
+				if l.Adopted {
+					adopted++
+				}
+			}
 			fmt.Fprintf(u.Out, "The new process (pid %d) adopted %d of %d lease(s) left running.\n", st.PID, adopted, adoptableBefore)
 			if adopted < adoptableBefore {
 				return fmt.Errorf("the new process adopted only %d of %d lease(s) left running", adopted, adoptableBefore)

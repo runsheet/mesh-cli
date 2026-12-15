@@ -211,6 +211,13 @@ type LeaseStatus struct {
 	NowMemGB     float64 `json:"now_mem_gb,omitempty"`
 	PeakCPUs     float64 `json:"peak_cpus,omitempty"`
 	PeakMemGB    float64 `json:"peak_mem_gb,omitempty"`
+	// Adopted is true for a lease this process picked up from a prior
+	// one's hand-off (adopt.go's adoptOne), false for one it took
+	// itself: `mesh node upgrade`'s own report after a restart counts
+	// only these, never every lease the new process happens to hold
+	// (nodeupgrade.go's reportAdoption, adr-044's amendment,
+	// 2026-12-14).
+	Adopted bool `json:"adopted,omitempty"`
 }
 
 // resourceLine is l's limit, request, now and peak (goal
@@ -474,7 +481,7 @@ func (r *Runtime) Status() Status {
 	}
 	for _, e := range r.leases.All() {
 		adoptable, reason := adoptability(e.Value)
-		ls := LeaseStatus{LeaseID: e.ID, JobID: e.Value.jobID, Kind: e.Value.kind, Since: e.Value.started.UTC(), Adoptable: adoptable, AdoptableReason: reason}
+		ls := LeaseStatus{LeaseID: e.ID, JobID: e.Value.jobID, Kind: e.Value.kind, Since: e.Value.started.UTC(), Adoptable: adoptable, AdoptableReason: reason, Adopted: e.Value.adopted}
 		if b := e.Value.brief; b != nil {
 			ls.LimitCPUs, ls.LimitMemGB = b.Resources.CPUs, b.Resources.MemGB
 			req := r.leaseRequest(b)
