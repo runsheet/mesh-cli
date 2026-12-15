@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -199,6 +200,31 @@ func TestTurnMessage(t *testing.T) {
 		if got := turnMessage(tool, tt.turn); got != tt.want {
 			t.Errorf("%+v:\n got %q\nwant %q", tt.turn, got, tt.want)
 		}
+	}
+}
+
+// TestRefusedBodyIsAnyBadRequest: renewLease's fallback (messages_seen,
+// then turns_seen) is unchanged by meshapi.RefusedField existing —
+// refusedBody still falls back on any 400, not only one naming an
+// unknown field, since a 400 unrelated to strict decoding (a malformed
+// lease id, say) must renew again without the new field just the same
+// as one that does name it.
+func TestRefusedBodyIsAnyBadRequest(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"names an unknown field", &meshapi.Error{Status: http.StatusBadRequest, Message: `the body does not parse: json: unknown field "messages_seen"`}, true},
+		{"a 400 naming no field", &meshapi.Error{Status: http.StatusBadRequest, Message: "the lease has already ended"}, true},
+		{"not a 400", &meshapi.Error{Status: http.StatusConflict, Message: "lease is not live"}, false},
+		{"not a meshapi.Error", errors.New("boom"), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := refusedBody(tt.err); got != tt.want {
+				t.Fatalf("refusedBody(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
 	}
 }
 

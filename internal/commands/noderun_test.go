@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -194,5 +195,65 @@ func TestNodeRunWiresBuildCacheWatcherByDefault(t *testing.T) {
 		if f := nodeRunCmd.Flags().Lookup(name); f != nil {
 			t.Fatalf("flag %q is still registered; the exclusive --cache-trim should be retired", name)
 		}
+	}
+}
+
+// mesh node run wires node.yaml's tripline.dsn onto the Runtime it
+// builds (tripline.Build, wired through nodeRunTripline), the same
+// fail-soft construction every Reporter-wiring runtime shares: with a
+// dsn set, Runtime.Tripline reports; with none, it is the disabled
+// Reporter mesh node status's existing "reporting: off" semantics
+// already treat an empty dsn as (tripline.Config.On).
+func TestNodeRunWiresTriplineFromNodeYAML(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("MESH_TOKEN", "rs_test")
+	if err := os.MkdirAll(filepath.Join(home, ".mesh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	yaml := "tripline:\n  dsn: https://key@tripline.example/1\n"
+	if err := os.WriteFile(filepath.Join(home, ".mesh", "node.yaml"), []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	savedRoot := nodeRunWorkRoot
+	nodeRunWorkRoot = filepath.Join(home, "work")
+	t.Cleanup(func() { nodeRunWorkRoot = savedRoot })
+	savedActors := nodeRunActors
+	nodeRunActors = true
+	t.Cleanup(func() { nodeRunActors = savedActors })
+
+	var built *nodev1.Runtime
+	savedHook := nodeRunBeforeRun
+	nodeRunBeforeRun = func(rt *nodev1.Runtime) bool {
+		built = rt
+		return true
+	}
+	t.Cleanup(func() { nodeRunBeforeRun = savedHook })
+
+	if err := nodeRunCmd.RunE(nodeRunCmd, nil); err != nil {
+		t.Fatalf("mesh node run: %v", err)
+	}
+	if built == nil {
+		t.Fatal("the hook was never called; RunE never built the Runtime")
+	}
+	if !built.Tripline.Enabled() {
+		t.Fatal("Tripline.Enabled() = false, want true: node.yaml named a tripline dsn")
+	}
+}
+
+// With no tripline.dsn in node.yaml (the common case, no file at all),
+// Runtime.Tripline is the disabled Reporter: every method on it is
+// safe and sends nothing.
+func TestNodeRunWithNoTriplineDSNDisablesTheReporter(t *testing.T) {
+	rt, err := runNodeRunUpToBuild(t)
+	if err != nil {
+		t.Fatalf("mesh node run: %v", err)
+	}
+	if rt == nil {
+		t.Fatal("the hook was never called; RunE never built the Runtime")
+	}
+	if rt.Tripline.Enabled() {
+		t.Fatal("Tripline.Enabled() = true, want false: no node.yaml names a tripline dsn")
 	}
 }

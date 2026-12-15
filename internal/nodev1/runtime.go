@@ -40,6 +40,7 @@ import (
 	"projectmesh.io/mesh-cli/internal/sessionproxy"
 	"projectmesh.io/mesh-cli/internal/sigstore"
 	"projectmesh.io/mesh-cli/internal/supervisor"
+	"projectmesh.io/mesh-cli/internal/tripline"
 )
 
 // Runtime is one v1 node.
@@ -189,6 +190,12 @@ type Runtime struct {
 	Once bool
 	// Logf hears the runtime's lines; nothing is logged when nil.
 	Logf func(format string, args ...any)
+	// Tripline sends this node's failures to Tripline (ADR-034), wired
+	// by mesh node run from node.yaml's tripline: config
+	// (tripline.Build). A nil Tripline, and one made with no DSN or
+	// disabled, is a disabled Reporter: every method is safe and sends
+	// nothing.
+	Tripline *tripline.Reporter
 	// HeartbeatEvery, when set, is the heartbeat's period whatever Mesh
 	// names; else Mesh's heartbeat_every_s, else 30 s.
 	HeartbeatEvery time.Duration

@@ -236,7 +236,10 @@ func (r *Runtime) renewLease(ctx context.Context, leaseID string) (*meshapi.Rene
 	return resp, err
 }
 
-// refusedBody is Mesh refusing a request body it does not know.
+// refusedBody is Mesh refusing a request body it does not know: any
+// 400, not only one naming a field by meshapi.RefusedField's pattern,
+// so a Mesh whose refusal names no field (a malformed lease id, an
+// unrelated validation 400) still falls back the way it always did.
 func refusedBody(err error) bool {
 	var e *meshapi.Error
 	return errors.As(err, &e) && e.Status == http.StatusBadRequest

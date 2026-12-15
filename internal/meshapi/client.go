@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -83,6 +84,27 @@ func GenerationRefused(err error) bool {
 		return false
 	}
 	return e.Status == http.StatusConflict && e.Code == StaleGeneration
+}
+
+// refusedFieldPattern is the shape of a strict decoder's refusal of a
+// field it does not know: `... unknown field "X" ...`.
+var refusedFieldPattern = regexp.MustCompile(`unknown field "([^"]+)"`)
+
+// RefusedField decodes which field a 400 names Mesh's strict decoding
+// refused the request body for (a Mesh from before the field, naming it
+// in its message, the shape every such refusal takes), shared by every
+// caller that once matched that text itself. ok is false for a non-400
+// error, or a 400 whose message names none.
+func RefusedField(err error) (field string, ok bool) {
+	var e *Error
+	if !errors.As(err, &e) || e.Status != http.StatusBadRequest {
+		return "", false
+	}
+	m := refusedFieldPattern.FindStringSubmatch(e.Message)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
 }
 
 func (c *Client) base() string {
