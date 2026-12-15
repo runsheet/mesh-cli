@@ -8,12 +8,19 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"projectmesh.io/mesh-cli/internal/harness"
 	"projectmesh.io/mesh-cli/internal/harness/codexsession"
 )
+
+// codexHomeDirName is where CodexSession writes its own CODEX_HOME/
+// config.toml, under the session's workspace, when spec.Settings
+// carries a Stop hook (codexHooksConfig): Codex reads its hooks there,
+// never a --settings flag the way Claude Code and harn do.
+const codexHomeDirName = "codex-home"
 
 // CodexSession is a streaming Codex session over `codex app-server`
 // (internal/harness/codexsession): its notifications — item.started,
@@ -61,8 +68,37 @@ func (c *CodexSession) Args(spec SessionSpec) []string {
 	return append(args, c.ExtraArgs...)
 }
 
+// prepareCodexHome writes spec.Settings' Stop hook, when it carries
+// one, as spec.Workspace's own CODEX_HOME/config.toml (codexHooksConfig,
+// stophook.go) and answers that directory; "" and no error without a
+// Stop hook to carry — a thread, or a kind with no finish tool for
+// openStopGate to enforce, leaves Codex with no CODEX_HOME of its own,
+// as it has none to write by default either.
+func (c *CodexSession) prepareCodexHome(spec SessionSpec) (string, error) {
+	cfg := codexHooksConfig(spec.Settings)
+	if cfg == "" {
+		return "", nil
+	}
+	dir := filepath.Join(spec.Workspace, codexHomeDirName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("codex home: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(cfg), 0o600); err != nil {
+		return "", fmt.Errorf("codex config: %w", err)
+	}
+	return dir, nil
+}
+
 // Run implements Session.
 func (c *CodexSession) Run(ctx context.Context, spec SessionSpec) (SessionResult, error) {
+	if dir, err := c.prepareCodexHome(spec); err != nil {
+		return SessionResult{}, fmt.Errorf("codex: %s", spec.redact(err.Error()))
+	} else if dir != "" {
+		// CODEX_HOME reaches the host exec below (through
+		// harness.SessionEnviron) and the InPod closure (which passes
+		// spec.Env straight through, never opts.Env) alike
+		spec.Env = append(append([]string{}, spec.Env...), "CODEX_HOME="+dir)
+	}
 	var tail bytes.Buffer
 	stderr := io.Writer(&limited{b: &tail, n: 8 << 10})
 	if c.Stderr != nil {
