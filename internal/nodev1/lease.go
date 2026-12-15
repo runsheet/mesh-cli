@@ -1337,6 +1337,16 @@ func (r *Runtime) report(id string, b *meshapi.Brief, o outcome) (end actor.End)
 // once an attempt. A retry that comes back with a stale generation or
 // the lease gone stops retrying at once, same as the first attempt
 // would have.
+//
+// By the time keepFinishing starts, the lease's own renew goroutine has
+// already stopped (runLease/runActor cancel it and wait for it before
+// calling report): with no renewal, Mesh's own lease TTL would lapse
+// during exactly the unbounded outage this loop is built to survive,
+// and a later retry would come back lease-gone or generation-refused —
+// losing the result anyway. So each tick renews the lease with Mesh
+// alongside its Finish retry, keeping it live at Mesh for as long as
+// this loop holds it; a renewal that says the lease is gone ends the
+// loop the same way a Finish saying so would.
 func (r *Runtime) keepFinishing(id string, b *meshapi.Brief, req meshapi.FinishRequest, err error) (*meshapi.JobState, error) {
 	reason := fmt.Sprintf("lease %s: finish refused: %v", id, err)
 	if field, ok := meshapi.RefusedField(err); ok {
@@ -1352,6 +1362,16 @@ func (r *Runtime) keepFinishing(id string, b *meshapi.Brief, req meshapi.FinishR
 	defer t.Stop()
 	for {
 		<-t.C
+		rctx, rcancel := context.WithTimeout(context.Background(), reportTimeout)
+		_, rerr := r.renewLease(rctx, id)
+		rcancel()
+		if meshapi.LeaseGone(rerr) {
+			r.logf("nodev1: lease %s: finish retry: renewing while refused: %v", id, rerr)
+			return nil, rerr
+		}
+		if rerr != nil {
+			r.logf("nodev1: lease %s: finish retry: renewing while refused: %v", id, rerr)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), reportTimeout)
 		st, err := r.API.Finish(ctx, id, req)
 		cancel()

@@ -148,6 +148,89 @@ func TestAFinishRefusedAnUnknownFieldFiresExactlyOneTriplineEvent(t *testing.T) 
 	}
 }
 
+// keepFinishing's own retry ticker renews the lease with Mesh alongside
+// each Finish retry: the lease's own renew goroutine has already
+// stopped by the time keepFinishing starts (runLease cancels it and
+// waits for it before calling report), so with no renewal of its own
+// an unbounded refused episode would let Mesh's lease TTL lapse during
+// exactly the outage this retry loop is built to survive.
+func TestKeepFinishingRenewsTheLeaseWhileRefused(t *testing.T) {
+	sess := &stubSession{calls: []string{"conform/submit"}, result: SessionResult{SessionID: "sess-renew"}}
+	g := newRig(t, sess)
+	g.rt.FinishRetryEvery = 10 * time.Millisecond
+	g.fake.SetRefuseFinishField("result")
+
+	job := g.offer(t, nil)
+	done := make(chan error, 1)
+	go func() { done <- g.rt.Run(context.Background()) }()
+
+	var lease string
+	waitFor(t, "the lease taken", func() bool {
+		lease = g.fake.LeaseOf(job)
+		return lease != ""
+	})
+	waitFor(t, "the finish refused and the kind gated", func() bool {
+		return g.rt.finishGateReason("conform/echo") != ""
+	})
+	before := len(g.fake.Calls("renew"))
+	waitFor(t, "several more renewals while the finish stands refused", func() bool {
+		return len(g.fake.Calls("renew")) >= before+3
+	})
+	if ended := g.fake.Ended(lease); ended != "" {
+		t.Fatalf("lease %s ended %q while its finish stands refused", lease, ended)
+	}
+
+	g.fake.SetRefuseFinishField("")
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the runtime did not stop")
+	}
+	if ended := g.fake.Ended(lease); ended != "finish" {
+		t.Fatalf("lease ended %q, want finish once the fake was fixed", ended)
+	}
+}
+
+// A renewal that comes back saying the lease is gone — Mesh having
+// already reassigned or expired it while keepFinishing held it —
+// stops the retry loop at once, the same way a Finish saying so would:
+// no further Finish calls, and the kind's gate lifts.
+func TestKeepFinishingStopsWhenARenewalSaysTheLeaseIsGone(t *testing.T) {
+	sess := &stubSession{calls: []string{"conform/submit"}, result: SessionResult{SessionID: "sess-gone"}}
+	g := newRig(t, sess)
+	g.rt.FinishRetryEvery = 10 * time.Millisecond
+	g.fake.SetRefuseFinishField("result")
+
+	job := g.offer(t, nil)
+	done := make(chan error, 1)
+	go func() { done <- g.rt.Run(context.Background()) }()
+
+	var lease string
+	waitFor(t, "the lease taken", func() bool {
+		lease = g.fake.LeaseOf(job)
+		return lease != ""
+	})
+	waitFor(t, "the finish refused and the kind gated", func() bool {
+		return g.rt.finishGateReason("conform/echo") != ""
+	})
+
+	g.fake.ExpireLease(lease)
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the runtime did not stop")
+	}
+	if reason := g.rt.finishGateReason("conform/echo"); reason != "" {
+		t.Fatalf("the kind is still gated after the lease was gone: %q", reason)
+	}
+	finishCalls := len(g.fake.Calls("finish"))
+	time.Sleep(50 * time.Millisecond)
+	if n := len(g.fake.Calls("finish")); n != finishCalls {
+		t.Fatalf("finish retried after the lease was gone: %d calls, then %d", finishCalls, n)
+	}
+}
+
 // A Finish that fails because the lease is gone or its generation is
 // stale ends the lease exactly as before this change: no retry, no
 // gate on the kind, and no Tripline event — those two refusals are not
