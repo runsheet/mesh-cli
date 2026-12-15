@@ -113,3 +113,18 @@ func TestARunSuiteRunnerFailingIsToolUnavailable(t *testing.T) {
 		t.Fatalf("hand-back %+v", hb)
 	}
 }
+
+// Every node tool nodeTools' switch (tools.go) can build is one
+// unservedTool must recognize as served, or a brief naming it alone is
+// handed back tool_unavailable before nodeTools ever runs.
+func TestUnservedToolRecognizesEveryNodeToolNodeToolsCanBuild(t *testing.T) {
+	for _, name := range []string{
+		nodetools.PushTool, nodetools.RunSuiteTool, nodetools.StopSuiteTool, nodetools.ApplyOntoTool,
+		nodetools.SignReleaseTool, nodetools.CheckMessagesTool, EscalateTool, RequestTimeTool,
+	} {
+		b := &meshapi.Brief{NodeTools: []string{name}}
+		if got := unservedTool(b); got != "" {
+			t.Errorf("unservedTool(%q) = %q, want \"\" (served)", name, got)
+		}
+	}
+}
