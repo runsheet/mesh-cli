@@ -272,6 +272,35 @@ func TestUpdateConfirmWithinDefault(t *testing.T) {
 	}
 }
 
+// node.yaml's `update.drain_wait` parses as a duration and
+// UpdateDrainWait reads it: the deadline `mesh node update` asks its
+// own v1 drain with.
+func TestUpdateDrainWait(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	writeNodeYAML(t, "slug: mini\nname: mini\nupdate:\n  drain_wait: 10m\n")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Update.DrainWait != 10*time.Minute || cfg.UpdateDrainWait() != 10*time.Minute {
+		t.Fatalf("drain_wait = %v, UpdateDrainWait() = %v, want 10m", cfg.Update.DrainWait, cfg.UpdateDrainWait())
+	}
+}
+
+// With no update.drain_wait, UpdateDrainWait defaults to
+// DefaultUpdateDrainWait (30m) rather than waiting forever.
+func TestUpdateDrainWaitDefault(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	writeNodeYAML(t, "slug: mini\nname: mini\n")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Update.DrainWait != 0 || cfg.UpdateDrainWait() != DefaultUpdateDrainWait {
+		t.Fatalf("with no update block: drain_wait = %v, UpdateDrainWait() = %v, want 0 and %v", cfg.Update.DrainWait, cfg.UpdateDrainWait(), DefaultUpdateDrainWait)
+	}
+}
+
 // A node.yaml with a `codex:` block: the binary, both kinds of account
 // and the tier mapping load, and CodexModel maps each tier — alias or
 // full id — to its Codex model; empty or unmapped is Codex's default.

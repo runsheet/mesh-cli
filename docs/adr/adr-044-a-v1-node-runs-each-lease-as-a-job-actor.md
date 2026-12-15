@@ -1596,6 +1596,66 @@ past when it began waiting, is granted once the clock reaches
 naming the aging — and a second, newer `Build` ask waiting beside it
 that has not itself reached `BuildAging` stays refused.
 
+## Amendment, 2026-12-14: a node update's drain stops at a deadline and hands back node_update
+
+The amendment of 2026-11-08 above gave `mesh node update` its own v1
+drain (`drainV1IfRunning`), but called `drainV1Node` with no wait —
+the same "wait forever" an operator's own `mesh node drain` chooses by
+leaving `--wait` at its zero default. For `mesh node update`, which
+runs unattended before a binary swap, that means a lease that never
+ends (a hung session, a stalled validation step) blocks the swap
+indefinitely; `Runtime.Drain(why, wait)` already hands back whatever
+still runs with cause `node_update` once a non-zero `wait` passes
+(`internal/nodev1/drain.go`'s `handBackWhenWaitIsUp`, already proved by
+`TestDrainWaitHandsBackNodeUpdate`) — `mesh node update` simply never
+asked for that deadline.
+
+1. **`node.yaml`'s `update.drain_wait`** (`internal/node/config.go`'s
+   `UpdateConfig.DrainWait`, a duration) is the deadline `mesh node
+   update` now asks its own v1 drain with; `Config.UpdateDrainWait()`
+   returns it, or `DefaultUpdateDrainWait` (30 minutes) when it is left
+   unset — the same pattern `update.confirm_within`/`ConfirmWithin()`
+   already set. This is a fresh constant, not `internal/resources`'
+   `selfupdate.DefaultDrainWait`: that one belongs to the unrelated
+   automatic self-update actor (`--self-update`), and reusing it would
+   have made `internal/node` depend on `internal/resources` for no
+   reason.
+2. **`nodeUpdate.DrainWait time.Duration`** (nodeupdate.go) carries the
+   deadline into the command; `defaultNodeUpdate` reads it from
+   `node.LoadSettings().UpdateDrainWait()`, and `u.drainWait()` falls
+   back to `node.DefaultUpdateDrainWait` for a fixture built without
+   going through `defaultNodeUpdate`. `run()` now calls
+   `drainV1IfRunning(u.V1Run, u.drainWait(), u.Out)` instead of the
+   no-wait call the 2026-11-08 amendment added.
+3. **`drainV1IfRunning` takes `wait time.Duration`** (nodev1state.go)
+   and passes it straight to `drainV1Node`, which already accepted one
+   for `mesh node drain --api v1`'s own `--wait`: the same signal, the
+   same `node.drain-wait` marker file, the same `handBackWhenWaitIsUp`
+   on the running node's side — `mesh node update` differs from `mesh
+   node drain` only in which deadline it defaults to (node.yaml's
+   `update.drain_wait`, always a finite one) rather than in any new
+   mechanism. `mesh node drain`'s own `--wait` still defaults to zero
+   (wait forever): an operator asking for a drain by hand is choosing
+   to wait, where `mesh node update`'s unattended swap is not.
+
+`TestNodeUpdateDrainWithADeadlineHandsBackANeverEndingLease`
+(`internal/commands/nodeupdate_v1_deadline_unix_test.go`) runs a real
+`nodev1.Runtime` with a session that never lets its lease end, beside a
+real `nodeUpdate` fixture whose `DrainWait` is a short deadline standing
+in for `update.drain_wait`, and calls `f.u.run()` — `mesh node update`'s
+own command path, through `u.drainWait()` and the default, unset
+`u.V1Drain` (`drainV1IfRunning`) — never `drainV1IfRunning` or
+`rt.Drain` called directly. It asserts the swap still completes and the
+lease is handed back with cause `node_update` once the deadline passes
+rather than blocking; the drain-level mechanism itself stays
+`TestDrainWaitHandsBackNodeUpdate`'s to prove, this test proves that
+`mesh node update`'s own command path actually reaches it with a real,
+finite deadline — proved by reverting `run()`'s call to a hardcoded
+zero wait and watching this test alone time out. `TestUpdateDrainWait`
+and `TestUpdateDrainWaitDefault` (`internal/node/config_test.go`) cover
+the new node.yaml setting and its default the way
+`TestUpdateConfirmWithin` already covers `confirm_within`.
+
 ## Amendment, 2026-12-14: an upgrade stops the claim loop before it writes its hand-off, and the report counts only genuine adoptions
 
 Two gaps in the upgrade amendments above (2026-11-04, 2026-11-06).
