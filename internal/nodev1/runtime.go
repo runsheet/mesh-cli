@@ -23,7 +23,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,17 +46,12 @@ import (
 type Runtime struct {
 	// API is Mesh, on the node's machine token.
 	API *meshapi.Client
-	// AssistantKinds are the kinds (short names, "goal-chat") the
-	// scheduler's reserve is kept for (Scheduler.SetReserve; goal
-	// one-assistant-dispatcher-per-org-answers-every-ask P1): their
-	// leases ask for it, every take names it to Mesh, and a hot host
-	// still takes them. None keeps no reserve.
-	AssistantKinds []string
 	// ValidationKinds are the kinds (short names, "validate",
-	// "evaluate") the scheduler's validation reserve is kept for
-	// (valreserve.go; goal
-	// a-v1-node-reserves-room-for-validations-and-sizes-its-reserves-from-use
-	// P1). None keeps no reserve.
+	// "evaluate") PressureGate.Pressured (pressure.go) never names
+	// pressured for freezing (freeze.go): the node's local reserves and
+	// take-gates for the lease it is given are retired (goal
+	// mesh-places-every-job-and-the-node-only-runs-it item 8) — Mesh's
+	// take alone decides whether a lease is granted.
 	ValidationKinds []string
 	// AdmitOn is what a lease's own hold of the scheduler asks for
 	// (v1.admit_on, admiton.go): AdmitOnDeclared ("" too) its brief's
@@ -360,23 +354,14 @@ type Runtime struct {
 	// reread, as CapacityReload does; nil runs the poll alone.
 	SandboxLimitsReload <-chan struct{}
 
-	// Host, with Machine, is the floor the node backs off from (Mesh v1
-	// spec amendment, "A node backs off a hot host"): checked once per
-	// pass through Run's take loop, before every take, never against a
-	// lease already running. LoadPerCoreMax left zero never gates on
-	// load; MinFreeMemory left zero never gates on memory. Reimplemented
-	// here, independent of the legacy node's MachineProbe/HostConfig,
-	// since nodev1 may not import internal/node (guard_test.go).
-	Host    Host
-	Machine MachineProbe
-
-	// Pressure, when set, is the priority-based admission gate
-	// (pressure.go): runLease refuses a take of the kind it names
-	// (Refuse) the moment it has one in hand, the same shape room has
-	// no room for a lease already uses. Its own watcher
-	// (watchPressure, freeze.go) also freezes and thaws a running
-	// lease under the same reading, when PressureSettings.Freezable
-	// allows it. Nil gates nothing.
+	// Pressure, when set, is watchPressure's own gate (freeze.go): under
+	// sustained PSI pressure it freezes and thaws a lease already
+	// running, when PressureSettings.Freezable allows its kind. It
+	// gates no take — the node's local reserves and take-gates for the
+	// lease it is given are retired (goal
+	// mesh-places-every-job-and-the-node-only-runs-it item 8); Mesh's
+	// take alone decides whether a lease is granted. Nil freezes
+	// nothing.
 	Pressure *PressureGate
 	// PressurePoll is how often watchPressure reads Pressure to decide
 	// whether to freeze or thaw a lease; 5s when zero.
@@ -387,9 +372,9 @@ type Runtime struct {
 	// (WorkRoot) and the cache path (diskGatePath) once a minute (Mesh
 	// v1 spec amendment, "A node reports its host's cpu, memory, disk
 	// and temperature"): WatchHost caches the reading and keeps it with
-	// the last 59 before it, at most 60 kept, independent of hostGate's
-	// simpler Machine above and of whether a lease take happens that
-	// tick. Defaulted to ProcHostProbe{Root: "/"} at Run when nil.
+	// the last 59 before it, at most 60 kept, independent of whether a
+	// lease take happens that tick. Defaulted to ProcHostProbe{Root: "/"}
+	// at Run when nil.
 	HostProbe HostProbe
 	// HostProbePoll is how often HostProbe is read; a minute when zero.
 	HostProbePoll time.Duration
@@ -399,8 +384,7 @@ type Runtime struct {
 	// a-nodes-build-cache-stays-under-its-size) rereads its top-level
 	// `cache` section every BuildCachePoll and on BuildCacheReload,
 	// evicts BuildCache's least-recently-used entries toward
-	// cache.max_gb, and keeps cache.min_free_gb as diskGate's floor.
-	// Off (no watcher) when empty.
+	// cache.max_gb. Off (no watcher) when empty.
 	BuildCacheConfigPath string
 	// BuildCachePoll is how often the watcher rereads
 	// BuildCacheConfigPath; a minute when zero.
@@ -408,10 +392,9 @@ type Runtime struct {
 	// BuildCacheReload, when set, wakes the watcher for an immediate
 	// reread, as CapacityReload does; nil runs the poll alone.
 	BuildCacheReload <-chan struct{}
-	// Disk reads free space for diskGate and for ReadBuildCacheConfig's
-	// own default of cache.max_gb; nil never gates and reads no
-	// default, so a node with no Disk set defaults max_gb to 0 (no
-	// cap) and never gates on disk. Defaulted to FSDiskProbe{} at Run
+	// Disk reads free space for ReadBuildCacheConfig's own default of
+	// cache.max_gb; nil reads no default, so a node with no Disk set
+	// defaults max_gb to 0 (no cap). Defaulted to FSDiskProbe{} at Run
 	// when BuildCacheConfigPath is set and Disk is nil.
 	Disk DiskProbe
 
@@ -443,9 +426,6 @@ type Runtime struct {
 	// actor's, under --actors): the node keeps no other in-flight state
 	// of a lease (ADR-044; guard_test.go)
 	leases actor.Registry[*running]
-	// reserveNeed is the largest lease the assistant's reserve [0] and
-	// the validation reserve [1] have held (takeReserved)
-	reserveNeed [2]scheduler.Capacity
 	// usage is what each kind's leases used and how many ran at once
 	// (usage.go): the kinds', never a lease's in-flight state
 	usage usageBook
@@ -471,12 +451,6 @@ type Runtime struct {
 	// noProvider is set once Mesh refused a usage report's provider
 	// (lease.go's postUsage): later reports leave it out
 	noProvider atomic.Bool
-	// hostGateReason is the host gate's current reason, "" when open, so
-	// noteHostGate logs only a crossing, never the same state twice
-	hostGateReason string
-	// diskGateReason is the disk gate's current reason, "" when open, so
-	// noteDiskGate logs only a crossing, never the same state twice
-	diskGateReason string
 	// hostReading is HostProbe's last reading, and hostHistory the last
 	// 60 of them kept, oldest first (WatchHost); the zero value and nil
 	// before the first tick, or with no HostProbe set. hostRead is true
@@ -490,8 +464,7 @@ type Runtime struct {
 	// simulated minutes.
 	hostTicks <-chan time.Time
 	// buildCacheConfig is node.yaml's `cache` section as WatchBuildCache
-	// last read it; diskGate's MinFreeGB floor and evictBuildCache's own
-	// MaxGB cap.
+	// last read it; evictBuildCache's own MaxGB cap.
 	buildCacheConfig BuildCacheConfig
 	drain            bool
 	// cacheMountProbed and cacheMountOff are probeCacheMountOnce's own
@@ -866,34 +839,19 @@ func (r *Runtime) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			break
 		}
-		// a hot host takes no new lease but an assistant's, in the room
-		// it keeps for them (goal
-		// one-assistant-dispatcher-per-org-answers-every-ask P1); short
-		// of memory, it takes none
-		reservedOnly := false
-		if reason := r.hostGate(); reason != "" {
-			r.noteHostGate(reason)
-			if !r.reserveOpen() || strings.HasPrefix(reason, "host short of memory") {
-				r.sleep(ctx, r.backoff())
-				continue
-			}
-			reservedOnly = true
-		} else {
-			r.noteHostGate("")
-		}
-		if reason := r.diskGate(); reason != "" {
-			r.noteDiskGate(reason)
-			r.sleep(ctx, r.backoff())
-			continue
-		}
-		r.noteDiskGate("")
+		// the node's local reserves and take-gates for the lease it is
+		// given are retired (goal
+		// mesh-places-every-job-and-the-node-only-runs-it item 8): Mesh's
+		// own take decides whether a lease is granted, on the free room
+		// this take reports; the node no longer refuses or reserves room
+		// for one locally first. run_suite's own lane admission
+		// (reserveLanes/TakeAllYielding, admit.go/lanes.go) is unchanged.
 		tr := meshapi.TakeRequest{NodeID: node.NodeID, Free: r.free(), Harnesses: r.Node.Harnesses, WaitS: meshapi.MaxWaitS}
 		// the node's harness routes, read again now (harnessroute.go):
 		// none set leaves the take as it always was
 		if routes := r.harnessRoutes(); len(routes) > 0 {
 			tr.Routes, tr.Harnesses = takeRoutes(routes), r.takeHarnesses(routes)
 		}
-		r.takeReserved(&tr, reservedOnly)
 		tk, err := r.API.Take(ctx, tr)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -1061,8 +1019,8 @@ const hostHistoryMax = 60
 // reads HostProbe at the lease path (WorkRoot) and the cache path
 // (diskGatePath) every poll, caches the reading as HostReading, and
 // keeps it with the last hostHistoryMax-1 before it as HostHistory —
-// independent of hostGate/diskGate and of whether a lease take
-// happens that tick. A read that errors changes neither, and is logged
+// independent of whether a lease take happens that tick. A read that
+// errors changes neither, and is logged
 // only when reads start failing, not on every tick. Nil HostProbe runs
 // no monitor.
 func (r *Runtime) WatchHost(ctx context.Context, poll time.Duration) {

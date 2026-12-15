@@ -43,9 +43,9 @@ func cgroupFile(t *testing.T, dir, name string) string {
 
 // Acceptance check 1: under sustained memory pressure (12% full
 // avg10 for 35s, no Priority set so every non-validation kind ties
-// for lowest and build and plan takes are both refused), among
-// validate, build and librarian leases already running, only the
-// librarian lease — the one v1.pressure.freezable names — is frozen
+// for lowest and both build and plan are named), among validate,
+// build and librarian leases already running, only the librarian
+// lease — the one v1.pressure.freezable names — is frozen
 // (cgroup.freeze written 1); validate and build are left running.
 func TestTickPressureFreezesOnlyTheFreezableLease(t *testing.T) {
 	r := &Runtime{Pressure: &PressureGate{
@@ -61,13 +61,13 @@ func TestTickPressureFreezesOnlyTheFreezableLease(t *testing.T) {
 	r.leases.Put("build-1", buildL)
 	r.leases.Put("librarian-1", librarianL)
 
-	if got := r.Pressure.Refuse("build", t0); got != "" {
-		t.Fatalf("Refuse(build, t0) = %q before the window, want open", got)
+	if got := r.Pressure.Pressured("build", t0); got != "" {
+		t.Fatalf("Pressured(build, t0) = %q before the window, want open", got)
 	}
 	t1 := t0.Add(35 * time.Second)
 	for _, kind := range []string{"build", "plan"} {
-		if got := r.Pressure.Refuse(kind, t1); got == "" {
-			t.Fatalf("Refuse(%q, t1) = open, want refused for sustained memory pressure", kind)
+		if got := r.Pressure.Pressured(kind, t1); got == "" {
+			t.Fatalf("Pressured(%q, t1) = open, want named for sustained memory pressure", kind)
 		}
 	}
 
@@ -90,10 +90,10 @@ func TestTickPressureFreezesOnlyTheFreezableLease(t *testing.T) {
 	}
 }
 
-// Acceptance check 2 (admission half): once the reading has stayed
-// calm — under half the default threshold — for twice the sustained
-// window, a lease the watcher froze is thawed (cgroup.freeze written
-// 0) and new admissions resume.
+// Acceptance check 2 (calm half): once the reading has stayed calm —
+// under half the default threshold — for twice the sustained window,
+// a lease the watcher froze is thawed (cgroup.freeze written 0) and
+// Pressured stops naming the kind.
 func TestTickPressureThawsOnceCalmAndAdmissionsResume(t *testing.T) {
 	probe := &fakePressureProbe{mem: PSIReading{FullAvg10: 12, Has: true}}
 	r := &Runtime{Pressure: &PressureGate{
@@ -129,8 +129,8 @@ func TestTickPressureThawsOnceCalmAndAdmissionsResume(t *testing.T) {
 	if !l.frozen.IsZero() {
 		t.Fatal("lease still marked frozen after thaw")
 	}
-	if got := r.Pressure.Refuse("librarian", t3); got != "" {
-		t.Fatalf("Refuse(librarian, t3) = %q once calm, want admissions resumed", got)
+	if got := r.Pressure.Pressured("librarian", t3); got != "" {
+		t.Fatalf("Pressured(librarian, t3) = %q once calm, want no longer named", got)
 	}
 }
 
@@ -227,7 +227,7 @@ func TestEndFrozenTooLongCancelsWithInfrastructureCause(t *testing.T) {
 
 // Acceptance check 3 (never-freeze half): a lease of a kind
 // v1.pressure.freezable does not name — even one sustained pressure
-// would otherwise refuse as the lowest-ranked — is never frozen.
+// would otherwise name as the lowest-ranked — is never frozen.
 func TestFreezeCandidateSkipsANonFreezableKind(t *testing.T) {
 	r := &Runtime{Pressure: &PressureGate{
 		Settings: PressureSettings{Priority: []string{"librarian", "build"}},
@@ -237,13 +237,13 @@ func TestFreezeCandidateSkipsANonFreezableKind(t *testing.T) {
 	l, _ := newFakeLease(t, "librarian", t0, "")
 	r.leases.Put("librarian-1", l)
 
-	if got := r.Pressure.Refuse("librarian", t0); got != "" {
-		t.Fatalf("Refuse(librarian, t0) = %q before the window, want open", got)
+	if got := r.Pressure.Pressured("librarian", t0); got != "" {
+		t.Fatalf("Pressured(librarian, t0) = %q before the window, want open", got)
 	}
 	r.tickPressure(t0)
 	t1 := t0.Add(35 * time.Second)
-	if got := r.Pressure.Refuse("librarian", t1); got == "" {
-		t.Fatal("Refuse(librarian, t1) = open, want refused: it is the ranking's lowest priority kind under sustained memory pressure")
+	if got := r.Pressure.Pressured("librarian", t1); got == "" {
+		t.Fatal("Pressured(librarian, t1) = open, want named: it is the ranking's lowest priority kind under sustained memory pressure")
 	}
 
 	r.tickPressure(t1)

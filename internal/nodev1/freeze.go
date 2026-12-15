@@ -14,18 +14,17 @@ import (
 
 // freeze.go: the watcher that pauses and resumes a running lease under
 // sustained host pressure (goal
-// memory-pressure-freezes-the-lowest-priority-job), pressure.go's
-// admission gate's own companion. Where Refuse (lease.go's runLease,
-// actorlease.go's runActor) keeps a new lease of the lowest-priority
-// kind from ever starting, watchPressure instead reaches into a lease
-// already running: once Refuse would refuse that kind and
-// PressureSettings.Freezable allows it, it freezes the oldest such
-// lease's cgroup — cgroup.freeze written 1, the documented way to
-// pause every task in it — rather than wait for the lease to finish on
-// its own; once Calm says the reading has stayed well under the
-// threshold for twice as long as it took to trip it, every lease the
-// watcher froze is thawed (cgroup.freeze written 0) and the kind
-// resumes taking new leases on the next Refuse. Freezing also drops
+// memory-pressure-freezes-the-lowest-priority-job). The node draws no
+// local reserve and runs no local take-gate for a lease it is given —
+// Mesh's own take alone decides whether a new lease starts — so
+// watchPressure reaches only into a lease already running: once
+// Pressured names that kind and PressureSettings.Freezable allows it,
+// it freezes the oldest such lease's cgroup — cgroup.freeze written 1,
+// the documented way to pause every task in it — rather than wait for
+// the lease to finish on its own; once Calm says the reading has
+// stayed well under the threshold for twice as long as it took to trip
+// it, every lease the watcher froze is thawed (cgroup.freeze written
+// 0). Freezing also drops
 // the cgroup's memory.high for a cheap kernel reclaim of its idle
 // pages while it is paused, restored to the lease's own value on thaw;
 // its time budget is paused for exactly as long (timebudget.go's
@@ -117,7 +116,7 @@ func (r *Runtime) freezeCandidate(now time.Time) (id, kind string) {
 		if !r.Pressure.Settings.Freezable(l.kind) {
 			continue
 		}
-		if r.Pressure.Refuse(l.kind, now) == "" {
+		if r.Pressure.Pressured(l.kind, now) == "" {
 			continue
 		}
 		if bestID == "" || l.started.Before(bestStarted) {

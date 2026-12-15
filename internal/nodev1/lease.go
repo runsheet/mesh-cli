@@ -150,12 +150,6 @@ func (r *Runtime) runLease(ctx context.Context, tk *meshapi.Take, room *schedule
 		r.handBack(id, meshapi.CauseCannotRun, "the node had no room for the lease: "+roomErr.Error(), "")
 		return
 	}
-	if r.Pressure != nil {
-		if reason := r.Pressure.Refuse(b.Kind, time.Now()); reason != "" {
-			r.handBack(id, meshapi.CauseCannotRun, "the node took no new lease of this kind: "+reason, "")
-			return
-		}
-	}
 
 	// what the lease's relay sees reaches Mesh, flushed once the lease
 	// has released (security.go)
