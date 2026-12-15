@@ -1609,11 +1609,23 @@ ordering with its aging (2026-12-06's and 2026-12-07's amendments) —
 is retired. Mesh's own `take` alone decides whether a lease is
 granted, on the free room that take itself reports; the node no
 longer refuses a take, waits for one, or draws a local reserve for one
-first. `Scheduler.SetReserve`, `SetNamedReserve`, the assistant-kind
-list, the host and disk probes' gates, `Ask.Build`/`Ask.Gate` and
-`Scheduler.BuildAging`, and the node.yaml flags and fields that
-configured any of them, are gone with the local checks they drove;
-`PressureGate`'s own method is renamed `Pressured` to say plainly that
+first. `internal/nodev1`'s own `assistantreserve.go` and
+`valreserve.go` (the assistant and validation reserves and their
+person share, and the kind lists that named which asks drew on them)
+are deleted whole, along with `Scheduler.SetReserve`/`Reserve`/
+`ReserveFree` — the assistant-only convenience wrappers built on
+`SetNamedReserve` — the host and disk probes' gates,
+`Ask.Build`/`Ask.Gate` and `Scheduler.BuildAging`, and the node.yaml
+flags and fields that configured any of them; all are gone with the
+local checks they drove. `SetNamedReserve` itself, the generic named-
+reserve primitive those wrappers called (with `ReserveOf`,
+`PersonShareOf`, `ReserveFreeOf` and `ReserveFreeFor`), is not gone —
+`internal/scheduler/reserves.go` is untouched by this amendment and
+still exports it, still exercised directly by
+`internal/scheduler/valreserve_test.go` — but it is left with no
+caller anywhere in `internal/nodev1` or `internal/commands` now that
+the reserves it served are deleted. `PressureGate`'s own method is
+renamed `Pressured` to say plainly that
 it only ever names a kind as paying for sustained pressure now, never
 refuses one — the one caller left is `freeze.go`'s `freezeCandidate`,
 choosing which already-running lease to pause under sustained host
@@ -1631,10 +1643,12 @@ lanes are never admitted onto a node a build already filled, is goal
 `TestALeaseStartsAtOnceDespiteARetiredReserveAndPressureCondition`
 (`internal/nodev1/retiredlocalgates_test.go`) offers a `build` lease
 sized to the scheduler's whole capacity, with no room to spare for a
-reserve that no longer exists, and a `PressureGate` proven — by a
-direct call to `Pressured` on the same clock — to be in the very
-state the retired admission check would once have refused this kind
-on; the lease still starts with no measurable local wait, finishes
+reserve that no longer exists, and a `PressureGate` proven — by two
+direct calls to `Pressured`, the first priming it at a real past
+timestamp already past `Settings.Sustained` and the second reading it
+at the real `time.Now()` the deleted admission call itself used — to
+be in the very state that call would once have refused this kind on;
+the lease still starts with no measurable local wait, finishes
 with no hand-back, and the scheduler's own `Free`/`Waiting` readings
 taken while it runs show its hold alone filling the ledger, with
 nothing left waiting behind it — the ledger lane admission reads
