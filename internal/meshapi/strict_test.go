@@ -143,7 +143,12 @@ func unknownPaths(produced, allowed map[string]bool) []string {
 // of it; types.go's own sparser fields (RegisterRequest.GPU,
 // HeartbeatRequest.Host, a kind's Brief, which no fixture fills to the
 // same depth) are left out of both tables below rather than claimed as
-// checked when they are not.
+// checked when they are not. A whole type with no fixture at all is the
+// same exemption, just total rather than partial: CheckpointRequest
+// (POST /v1/leases/{id}/checkpoints, Client.Checkpoint) is absent from
+// requestGroups because testdata carries no "checkpoints" fixture yet —
+// api has not published one — so there is nothing here to check it
+// against; it belongs in requestGroups the day that fixture lands.
 type strictGroup struct {
 	typ      reflect.Type
 	fixtures []string
