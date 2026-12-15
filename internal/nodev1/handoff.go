@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"projectmesh.io/mesh-cli/internal/meshapi"
 	"projectmesh.io/mesh-cli/internal/sessionunit"
@@ -181,6 +182,23 @@ func (r *Runtime) followAgentOutput(ctx context.Context, id string, offset int64
 // so a caller that must not exit before Mesh hears of them
 // (UpgradeSignal) can wait on them.
 func (r *Runtime) Upgrade(why string) []string {
+	// the claim loop stops before any hand-off is written: no take
+	// begins once upgrading is set, and the one in flight is left to
+	// answer -- never cancelled, since Mesh may already have leased an
+	// offer to it -- so a lease it brings is admitted (and handed off)
+	// or refused by admitLease, never lost. An offer that arrives once
+	// the loop has stopped is left queued for the next process.
+	r.mu.Lock()
+	r.upgrading = true
+	idle := r.takeIdle
+	r.mu.Unlock()
+	if idle != nil {
+		select {
+		case <-idle:
+		case <-time.After(takeAnswerWait):
+			r.logf("nodev1: the take in flight did not answer within %s; upgrading anyway", takeAnswerWait)
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var handedBack []string
@@ -219,4 +237,61 @@ func (r *Runtime) Upgrade(why string) []string {
 		}
 	}
 	return handedBack
+}
+
+// admitLease registers l under id in r.leases -- the one point every
+// lease still of this process enters it (runLease, runActor; adoptOne
+// has its own, since start-up adoption never races an upgrade) -- and
+// answers whether it did: false once Upgrade has set r.upgrading,
+// which it does under the same lock this takes. Because Upgrade holds
+// r.mu for its whole snapshot-and-write body, and admitLease's
+// check-and-Put is itself one critical section, the two can only run
+// in one order or the other for a given lease, never interleaved: a
+// lease admitted here either joins Upgrade's hand-off (it ran first)
+// or is refused outright (Upgrade ran first) -- so a lease is never
+// left running with neither a hand-off nor a hand-back, the gap that
+// otherwise leaves its actor.json orphaned for the next process to
+// hand back node_restart (adr-044's amendment, 2026-12-14).
+func (r *Runtime) admitLease(id string, l *running) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.upgrading {
+		return false
+	}
+	r.leases.Put(id, l)
+	return true
+}
+
+// takeAnswerWait bounds how long Upgrade waits for the take in flight:
+// Mesh answers one within MaxWaitS.
+const takeAnswerWait = time.Duration(meshapi.MaxWaitS)*time.Second + 10*time.Second
+
+// beginTake answers whether the claim loop may ask Mesh for a lease:
+// false once Upgrade has begun. A take it allows is in flight until
+// endTake, the moment Upgrade waits for.
+func (r *Runtime) beginTake() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.upgrading {
+		return false
+	}
+	r.takeIdle = make(chan struct{})
+	return true
+}
+
+// endTake ends the take in flight once it has answered; a lease it
+// brought is admitted or refused later, by admitLease.
+func (r *Runtime) endTake() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.takeIdle != nil {
+		close(r.takeIdle)
+		r.takeIdle = nil
+	}
+}
+
+func (r *Runtime) isUpgrading() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.upgrading
 }
