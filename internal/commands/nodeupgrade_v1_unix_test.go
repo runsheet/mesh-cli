@@ -279,7 +279,7 @@ func TestNodeUpgradeV1RefusesUnadoptableLease(t *testing.T) {
 	}
 
 	svc.newStatus = &nodev1.Status{PID: 2, Leases: []nodev1.LeaseStatus{
-		{LeaseID: "l-2", JobID: "j-2", Kind: "build", Adoptable: true},
+		{LeaseID: "l-2", JobID: "j-2", Kind: "build", Adoptable: true, Adopted: true},
 	}}
 	if err := u.run(context.Background(), "", bin, true); err != nil {
 		t.Fatalf("upgrade with --force: %v\n%s", err, f.out)
@@ -308,8 +308,8 @@ func TestNodeUpgradeV1ReportsAdoptedCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.newStatus = &nodev1.Status{PID: 2, Leases: []nodev1.LeaseStatus{
-		{LeaseID: "l-1", JobID: "j-1", Kind: "build", Adoptable: true},
-		{LeaseID: "l-2", JobID: "j-2", Kind: "build", Adoptable: true},
+		{LeaseID: "l-1", JobID: "j-1", Kind: "build", Adoptable: true, Adopted: true},
+		{LeaseID: "l-2", JobID: "j-2", Kind: "build", Adoptable: true, Adopted: true},
 	}}
 	if err := u.run(context.Background(), "", fakeBinary(t, "mesh v9.9.9"), false); err != nil {
 		t.Fatalf("upgrade: %v\n%s", err, f.out)
@@ -323,7 +323,7 @@ func TestNodeUpgradeV1ReportsAdoptedCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc2.newStatus = &nodev1.Status{PID: 2, Leases: []nodev1.LeaseStatus{
-		{LeaseID: "l-1", JobID: "j-1", Kind: "build", Adoptable: true},
+		{LeaseID: "l-1", JobID: "j-1", Kind: "build", Adoptable: true, Adopted: true},
 	}}
 	err := u2.run(context.Background(), "", fakeBinary(t, "mesh v9.9.9"), false)
 	if err == nil || !strings.Contains(err.Error(), "1 of 2") {
