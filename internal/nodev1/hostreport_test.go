@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"strings"
 	"testing"
 	"time"
@@ -210,5 +211,102 @@ func TestDrainLinesShowTheHostReadingAndItsPeak(t *testing.T) {
 	s.HostHistory = nil
 	if got := strings.Join(s.DrainLines(now), "\n"); strings.Contains(got, "Host:") {
 		t.Fatalf("drain lines with no history show a Host line:\n%s", got)
+	}
+}
+
+// The heartbeat carries its readings by name, each populated from a
+// real sample rather than a placeholder (goal
+// the-node-reports-its-capacity-readings-use-and-samples-to-mesh):
+// the host's CPU pressure, load per core, free memory, package
+// temperature and free disk space, and each kind's measured usage
+// sample (usage.go's KindUsage) once a lease of it has ended measured.
+func TestHeartbeatCarriesPressureLoadMemoryTemperatureDiskAndUsageByName(t *testing.T) {
+	reading := MachineReading{
+		Load1: 6, CPUs: 4, MemAvailable: 2 << 30,
+		CPUSomeAvg10: 15, CPUSomeAvg60: 12, HasCPUPressure: true,
+		PackageTempC: 61.5, HasTemp: true,
+		LeaseDisk: DiskReading{FreeBytes: 40 << 30, PercentUsed: 60, Has: true},
+		CacheDisk: DiskReading{FreeBytes: 30 << 30, PercentUsed: 70, Has: true},
+	}
+	sess := &stubSession{calls: []string{"conform/submit"}, hold: make(chan struct{})}
+	g := newRig(t, sess)
+	g.rt.HostProbe = fakeHostProbe{reading: reading}
+	g.rt.Once = false
+	meter := &fakeMeter{cs: map[string][3]float64{}}
+	g.rt.Meter = meter
+	g.offer(t, func(b *meshapi.Brief) { b.Resources = meshapi.Resources{CPUs: 2, MemGB: 4} })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = g.rt.Run(ctx) }()
+	waitFor(t, "the session", func() bool { return len(sess.specsSoFar()) == 1 })
+
+	st := g.rt.Status()
+	if len(st.Leases) != 1 {
+		t.Fatalf("%d leases running, want 1", len(st.Leases))
+	}
+	kind := path.Base(st.Leases[0].Kind)
+	const gib = 1 << 30
+	meter.mu.Lock()
+	meter.cs[PodName(st.Leases[0].LeaseID)+"-agent"] = [3]float64{2, 3 * gib, 3 * gib}
+	meter.mu.Unlock()
+	g.rt.readPeaks(ctx)
+	time.Sleep(300 * time.Millisecond)
+	g.rt.readPeaks(ctx)
+
+	close(sess.hold)
+	waitFor(t, "the finish", func() bool { return len(g.fake.Calls("finish")) == 1 })
+	waitFor(t, "the lease out of the registry", func() bool { return g.rt.leases.Len() == 0 })
+
+	g.rt.heartbeat(ctx)
+	calls := g.fake.Calls("heartbeat")
+	if len(calls) == 0 {
+		t.Fatal("no heartbeat call")
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(calls[len(calls)-1].Body, &raw); err != nil {
+		t.Fatal(err)
+	}
+
+	host, _ := raw["host"].(map[string]any)
+	if host == nil {
+		t.Fatalf("heartbeat carries no host: %s", calls[len(calls)-1].Body)
+	}
+	for field, want := range map[string]float64{
+		"cpu_some_avg10": 15,
+		"load_per_core":  1.5,
+		"package_temp_c": 61.5,
+		"mem_available":  float64(2 << 30),
+	} {
+		got, ok := host[field].(float64)
+		if !ok || got != want {
+			t.Fatalf("host.%s = %v, want %v", field, host[field], want)
+		}
+	}
+	leaseDisk, _ := host["lease_disk"].(map[string]any)
+	if free, ok := leaseDisk["free_bytes"].(float64); !ok || free != float64(40<<30) {
+		t.Fatalf("host.lease_disk.free_bytes = %v, want %d", leaseDisk["free_bytes"], 40<<30)
+	}
+
+	usage, _ := raw["usage"].([]any)
+	if len(usage) == 0 {
+		t.Fatalf("heartbeat carries no usage: %s", calls[len(calls)-1].Body)
+	}
+	var found bool
+	for _, u := range usage {
+		m, ok := u.(map[string]any)
+		if !ok || m["kind"] != kind {
+			continue
+		}
+		found = true
+		if measured, ok := m["measured"].(float64); !ok || measured != 1 {
+			t.Fatalf("usage[%s].measured = %v, want 1", kind, m["measured"])
+		}
+		if max, ok := m["cpu_max"].(float64); !ok || max < 1.8 || max > 2.2 {
+			t.Fatalf("usage[%s].cpu_max = %v, want about 2", kind, m["cpu_max"])
+		}
+	}
+	if !found {
+		t.Fatalf("heartbeat usage lacks kind %s: %v", kind, usage)
 	}
 }
