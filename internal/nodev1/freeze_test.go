@@ -256,6 +256,49 @@ func TestFreezeCandidateSkipsANonFreezableKind(t *testing.T) {
 	}
 }
 
+// Acceptance check 2 (candidate-selection half): a lease whose cgroup
+// directory has already gone (removed between an earlier scan and
+// this tick, e.g. the lease ending on its own) is skipped by
+// freezeCandidate rather than frozen into a directory nothing will
+// ever thaw; the next-oldest freezable lease with a live cgroup is
+// frozen instead.
+func TestFreezeCandidateSkipsALeaseWhoseCgroupIsGone(t *testing.T) {
+	r := &Runtime{Pressure: &PressureGate{
+		Settings:        PressureSettings{FreezableKinds: map[string]bool{"librarian": true}},
+		ValidationKinds: []string{"validate", "evaluate"},
+		Probe:           &fakePressureProbe{mem: PSIReading{FullAvg10: 12, Has: true}},
+	}}
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	older, _ := newFakeLease(t, "librarian", t0, "")
+	younger, _ := newFakeLease(t, "librarian", t0.Add(time.Second), "")
+	r.leases.Put("librarian-older", older)
+	r.leases.Put("librarian-younger", younger)
+
+	if err := os.RemoveAll(older.cgroupDir); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := r.Pressure.Refuse("librarian", t0); got != "" {
+		t.Fatalf("Refuse(librarian, t0) = %q before the window, want open", got)
+	}
+	t1 := t0.Add(35 * time.Second)
+	if got := r.Pressure.Refuse("librarian", t1); got == "" {
+		t.Fatal("Refuse(librarian, t1) = open, want refused under sustained memory pressure")
+	}
+
+	r.tickPressure(t1)
+
+	if !older.frozen.IsZero() {
+		t.Fatal("older lease marked frozen despite its cgroup directory being gone")
+	}
+	if got := cgroupFile(t, younger.cgroupDir, "cgroup.freeze"); got != "1" {
+		t.Fatalf("younger cgroup.freeze = %q, want frozen (1): it is the oldest freezable lease with a live cgroup", got)
+	}
+	if younger.frozen.IsZero() {
+		t.Fatal("younger lease not marked frozen")
+	}
+}
+
 // Acceptance check 4: freeze reads memory.high before dropping it — a
 // reclaim step, forcing the kernel to reclaim the frozen cgroup's idle
 // pages — and thaw restores it to the lease's own originally-requested

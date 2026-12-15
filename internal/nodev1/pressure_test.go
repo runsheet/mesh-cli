@@ -105,6 +105,51 @@ func TestCgroupPSIDecodesSomeAndFull(t *testing.T) {
 	}
 }
 
+// ProcPressureProbe reads /proc/pressure's own memory and cpu files
+// under a fixture Root (written the way hostprobe_linux_test.go's
+// hostFixture writes its pressure files) into a PSIReading for each,
+// carrying both the `some` and `full` avg10/avg60 values; a Root with
+// neither file answers both readings Has false, err nil.
+func TestProcPressureProbe(t *testing.T) {
+	root := t.TempDir()
+	writePressureFixture(t, filepath.Join(root, "proc", "pressure", "memory"),
+		"some avg10=3.50 avg60=4.50 avg300=2.00 total=456\nfull avg10=1.20 avg60=0.90 avg300=0.40 total=78\n")
+	writePressureFixture(t, filepath.Join(root, "proc", "pressure", "cpu"),
+		"some avg10=1.50 avg60=2.50 avg300=1.00 total=123\nfull avg10=0.30 avg60=0.10 avg300=0.05 total=12\n")
+
+	probe := &ProcPressureProbe{Root: root}
+	mem, cpu, err := probe.Read()
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if !mem.Has || mem.SomeAvg10 != 3.5 || mem.SomeAvg60 != 4.5 || mem.FullAvg10 != 1.2 || mem.FullAvg60 != 0.9 {
+		t.Fatalf("mem = %+v, want decoded some/full avg10/avg60", mem)
+	}
+	if !cpu.Has || cpu.SomeAvg10 != 1.5 || cpu.SomeAvg60 != 2.5 || cpu.FullAvg10 != 0.3 || cpu.FullAvg60 != 0.1 {
+		t.Fatalf("cpu = %+v, want decoded some/full avg10/avg60", cpu)
+	}
+
+	emptyRoot := t.TempDir()
+	empty := &ProcPressureProbe{Root: emptyRoot}
+	mem2, cpu2, err2 := empty.Read()
+	if err2 != nil {
+		t.Fatalf("Read with neither file present: %v", err2)
+	}
+	if mem2.Has || cpu2.Has {
+		t.Fatalf("mem = %+v, cpu = %+v, want both Has false with neither file present", mem2, cpu2)
+	}
+}
+
+func writePressureFixture(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestReadPressureSettings(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "node.yaml")
 	def := PressureSettings{}
