@@ -326,8 +326,9 @@ func randomToken() string {
 
 // leaseAddrEnv is a harn pod's own env (lease.go passes gate only for
 // HarnSession, never claude-code or codex, which already reach the
-// gate through the settings hook and the proxied node tools wired
-// above, and never carry a token-shaped variable): the gate's verdict
+// gate through their own hook — the settings hook, or codex's own
+// CODEX_HOME/config.toml (codexHooksConfig) — and the proxied node
+// tools wired above, and never carry a token-shaped variable): the gate's verdict
 // and checkpoint addresses (its one socket, serving both routes), the
 // job token /checkpoint requires, and the lease's own generation. nil
 // without a gate.
@@ -364,6 +365,48 @@ func stopHookSettings(command string) map[string]any {
 	return map[string]any{"hooks": map[string]any{"Stop": []any{
 		map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command, "timeout": stopHookTimeoutS}}},
 	}}}
+}
+
+// codexHooksConfig is settings' Stop hook (stopHookSettings' shape, bare
+// or merged with the message gate's own, mergeHookSettings) as Codex's
+// own CODEX_HOME/config.toml: Codex reads its hooks there, never a
+// --settings flag the way Claude Code and harn do (CodexSession.Run,
+// codexsession.go). "" without a Stop hook in settings — a thread, or a
+// kind with no finish tool for openStopGate to enforce.
+func codexHooksConfig(settings map[string]any) string {
+	cmd, ok := stopHookCommandOf(settings)
+	if !ok {
+		return ""
+	}
+	return "[features]\nhooks = true\n\n[[hooks.Stop]]\ncommand = " + tomlQuote(cmd) + "\n"
+}
+
+// stopHookCommandOf is the Stop hook's own command settings carries
+// (stopHookSettings' shape); "" and false with none. settings may also
+// carry the message gate's PreToolUse/PostToolUse hooks (messagehook.go's
+// mergeHookSettings), which this ignores.
+func stopHookCommandOf(settings map[string]any) (string, bool) {
+	hooks, _ := settings["hooks"].(map[string]any)
+	stop, _ := hooks["Stop"].([]any)
+	if len(stop) == 0 {
+		return "", false
+	}
+	entry, _ := stop[0].(map[string]any)
+	inner, _ := entry["hooks"].([]any)
+	if len(inner) == 0 {
+		return "", false
+	}
+	h, _ := inner[0].(map[string]any)
+	cmd, _ := h["command"].(string)
+	return cmd, cmd != ""
+}
+
+// tomlQuote quotes s as a TOML basic string; JSON's escapes are TOML's
+// (internal/tools/render.go's tomlString does the same, for that
+// package's own config.toml).
+func tomlQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
 
 // shellQuote quotes s for sh: claude runs a hook's command in a shell.

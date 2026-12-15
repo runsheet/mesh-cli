@@ -432,7 +432,14 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
   - `internal/nodev1/stophook.go` + `messagehook.go`: two Claude Code
     hooks, each a per-lease gate serving its own socket in the lease's
     socket directory (`stopSocketName`/`messageSocketName`, one byte,
-    beside the sessionproxy's own), named in the session's `--settings`.
+    beside the sessionproxy's own), named in the session's `--settings`
+    — a Codex session instead gets the Stop hook alone, the same gate
+    and socket, through its own `CODEX_HOME/config.toml`
+    (`codexHooksConfig`, `CodexSession.prepareCodexHome`,
+    codexsession.go), since Codex reads its hooks there and has no
+    `--settings` flag of its own; the message hook has no Codex side,
+    since a Codex session still gets a queued message by its turn's
+    end through the mailbox alone (mailbox.go, above).
     The Stop hook (`StopHookCommand`, `stopGate`) is finish enforcement
     (projectmesh-io/api ADR 001 amendment, mesh-specs gap 1): claude
     runs it every time the session would end its turn, and while the

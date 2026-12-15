@@ -6,12 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"projectmesh.io/mesh-cli/internal/harness"
+	"projectmesh.io/mesh-cli/internal/meshapi"
 )
 
 // fakeAppServer is `codex app-server` enough to drive one thread,
@@ -351,4 +355,184 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// A CodexSession with a Stop hook in its settings (openStopGate's own
+// shape, stophook.go) writes it as its own CODEX_HOME/config.toml
+// instead of a --settings flag: Codex reads its hooks there
+// (codexHooksConfig), never a --settings flag the way Claude Code and
+// harn do. The written command is exactly the one settings carries for
+// the same gate.
+func TestCodexSessionWritesItsStopHookToConfigToml(t *testing.T) {
+	g := &stopGate{path: filepath.Join(t.TempDir(), "h")}
+	settings := g.settings("mesh")
+
+	fake := &fakeAppServer{}
+	c := &CodexSession{Binary: "codex", Logf: t.Logf}
+	workspace := t.TempDir()
+	spec := SessionSpec{
+		Workspace: workspace, Prompt: "do the job", Model: "gpt-6-sol",
+		InPod: fake.run, Settings: settings,
+	}
+
+	if _, err := c.Run(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(workspace, codexHomeDirName, "config.toml"))
+	if err != nil {
+		t.Fatalf("config.toml: %v", err)
+	}
+	cfg := string(raw)
+	if !strings.Contains(cfg, "[features]\nhooks = true") {
+		t.Fatalf("config.toml lacks the features table: %s", cfg)
+	}
+	m := regexp.MustCompile(`\[\[hooks\.Stop\]\]\s*\ncommand = (".*")\n`).FindStringSubmatch(cfg)
+	if m == nil {
+		t.Fatalf("config.toml names no hooks.Stop command: %s", cfg)
+	}
+	var gotCmd string
+	if err := json.Unmarshal([]byte(m[1]), &gotCmd); err != nil {
+		t.Fatalf("the command string %s: %v", m[1], err)
+	}
+	wantCmd, ok := stopHookCommandOf(settings)
+	if !ok {
+		t.Fatal("the gate's settings name no Stop hook")
+	}
+	if gotCmd != wantCmd {
+		t.Fatalf("config.toml's command = %q, want %q", gotCmd, wantCmd)
+	}
+}
+
+// A CodexSession whose settings carry no Stop hook — a thread's own
+// settings (messageGate.settings, which names only PreToolUse and
+// PostToolUse) or nil, neither with a "hooks.Stop" entry
+// stopHookCommandOf reads — writes no CODEX_HOME directory under its
+// workspace and sets no CODEX_HOME in the process env it hands the
+// session: today's Codex behavior, with no Stop-hook enforcement
+// wired, is unchanged.
+func TestCodexSessionWithNoStopHookWritesNoCodexHome(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		settings map[string]any
+	}{
+		{"nil settings", nil},
+		{"a thread's message-only settings", (&messageGate{path: filepath.Join(t.TempDir(), "h")}).settings("mesh")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeAppServer{}
+			var gotEnv []string
+			inPod := func(ctx context.Context, argv, env []string, stdin io.Reader, stdout, stderr io.Writer) error {
+				gotEnv = env
+				return fake.run(ctx, argv, env, stdin, stdout, stderr)
+			}
+			c := &CodexSession{Binary: "codex", Logf: t.Logf}
+			workspace := t.TempDir()
+			spec := SessionSpec{
+				Workspace: workspace, Prompt: "do the job", Model: "gpt-6-sol",
+				InPod: inPod, Settings: tc.settings,
+			}
+
+			if _, err := c.Run(context.Background(), spec); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := os.Stat(filepath.Join(workspace, codexHomeDirName)); !os.IsNotExist(err) {
+				t.Fatalf("codex home dir: stat err %v, want IsNotExist", err)
+			}
+			for _, e := range gotEnv {
+				if strings.HasPrefix(e, "CODEX_HOME=") {
+					t.Fatalf("the session's env carries %q, want no CODEX_HOME", e)
+				}
+			}
+		})
+	}
+}
+
+// codexStopHookSession runs the real CodexSession against a fake `codex
+// app-server` that answers one turn with prose and, right after its
+// turn.completed, drives the Stop gate's socket through RunStopHook
+// four times — the way a real codex binary would call the Stop hook
+// its own CODEX_HOME/config.toml names, rather than a stubSession's own
+// inspect (settle_test.go) — recording each answer in *answers.
+type codexStopHookSession struct {
+	t       *testing.T
+	answers *[]string
+}
+
+func (w *codexStopHookSession) Run(ctx context.Context, spec SessionSpec) (SessionResult, error) {
+	sock := stopSocketOf(w.t, spec.Settings)
+	if err := callThroughProxyWith(ctx, spec.Servers["conform"], "brief", ""); err != nil {
+		return SessionResult{}, err
+	}
+	spec.InPod = func(_ context.Context, _, _ []string, stdin io.Reader, stdout, _ io.Writer) error {
+		emit := func(v any) {
+			b, _ := json.Marshal(v)
+			fmt.Fprintln(stdout, string(b))
+		}
+		sc := bufio.NewScanner(stdin)
+		sc.Buffer(make([]byte, 0, 64<<10), 16<<20)
+		for sc.Scan() {
+			var m struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			if json.Unmarshal(sc.Bytes(), &m) != nil {
+				continue
+			}
+			var id int
+			_ = json.Unmarshal(m.ID, &id)
+			switch m.Method {
+			case "thread/start":
+				emit(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"threadId": "fake-thread"}})
+			case "turn/start":
+				emit(map[string]any{"jsonrpc": "2.0", "method": "agentMessage", "params": map[string]any{"text": "I think the job is done."}})
+				emit(map[string]any{"jsonrpc": "2.0", "method": "turn.completed", "params": map[string]any{}})
+				for range 4 {
+					var out strings.Builder
+					if err := RunStopHook(ctx, sock, strings.NewReader(`{}`), &out); err != nil {
+						w.t.Errorf("the hook: %v", err)
+					}
+					*w.answers = append(*w.answers, out.String())
+				}
+			}
+		}
+		return nil
+	}
+	return (&CodexSession{Binary: "codex-test", Logf: w.t.Logf}).Run(ctx, spec)
+}
+
+// A Codex session's turns ending without ever calling its finish tool
+// is refused by the same Stop gate a Claude session is, with the same
+// refusal text, and its lease fails no_finish the same way: mirrors
+// TestASessionThatNeverFinishesFailsNoFinish (settle_test.go), but
+// proves the Stop gate's finish enforcement works through a real
+// CodexSession — wired with its own CODEX_HOME/config.toml hook,
+// codexsession.go's prepareCodexHome — not only through Claude's
+// --settings flag.
+func TestACodexSessionThatNeverFinishesFailsNoFinish(t *testing.T) {
+	var answers []string
+	sess := &codexStopHookSession{t: t, answers: &answers}
+	g := newRig(t, sess)
+	job := g.offer(t, nil)
+	if err := run(t, g, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for i, a := range answers {
+		if blocked := strings.Contains(a, `"decision":"block"`); blocked != (i < 3) {
+			t.Fatalf("stop %d answered %q", i+1, a)
+		}
+	}
+	if !strings.Contains(answers[0], "mcp__conform__submit") || !strings.Contains(answers[0], "mcp__conform__learn") {
+		t.Fatalf("the refusal does not name the finish and learnings tools: %s", answers[0])
+	}
+	lease := g.fake.LeaseOf(job)
+	if g.fake.Ended(lease) != "fail" || len(g.fake.Calls("finish")) != 0 {
+		t.Fatalf("lease ended %q", g.fake.Ended(lease))
+	}
+	var req meshapi.FailRequest
+	json.Unmarshal(g.fake.Calls("fail")[0].Body, &req)
+	if req.Cause != meshapi.CauseNoFinish || !strings.Contains(req.Reason, "after 3 refused stops") {
+		t.Fatalf("fail %+v", req)
+	}
 }
