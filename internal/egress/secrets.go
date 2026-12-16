@@ -90,16 +90,20 @@ func FindKnownSecretMatch(b []byte) (label string, match []byte, ok bool) {
 // passed them. Go's regexp has no lookahead, so each match is read for
 // its id.
 func awsKeyIDMatch(re *regexp.Regexp, b []byte) ([]byte, bool) {
-	for _, m := range re.FindAllIndex(b, -1) {
-		// the match carries the character before the id and, unless
-		// the input ended, the one after it
-		id := b[m[0]+1 : m[1]]
-		if len(id) > 20 {
-			id = id[:20]
+	// not FindAllIndex: a match takes in the character after the id, and
+	// that character may be the one before the next id ("doc id, real id"
+	// split by a single space), which FindAllIndex would then step over
+	for at := 0; at < len(b); {
+		m := re.FindIndex(b[at:])
+		if m == nil {
+			break
 		}
+		start := at + m[0] + 1 // past the character before the id
+		id := b[start : start+20]
 		if !strings.HasSuffix(string(id), "EXAMPLE") {
 			return id, true
 		}
+		at = start + 20
 	}
 	return nil, false
 }

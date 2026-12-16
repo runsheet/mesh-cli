@@ -11,6 +11,9 @@ var (
 	madeUpKeyID    = "AK" + "IA" + "QWERTYUIOPASDFGH"
 	madeUpSTSKeyID = "AS" + "IA" + "QWERTYUIOPASDFGH"
 	docKeyID       = "AK" + "IA" + "IOSFODNN7" + "EXAMPLE"
+
+	// the PEM header too, for the same reason
+	pemHeader = "-----" + "BEGIN RSA PRIVATE KEY" + "-----"
 )
 
 func TestFindKnownSecret(t *testing.T) {
@@ -34,7 +37,7 @@ func TestFindKnownSecret(t *testing.T) {
 		},
 		{
 			name:  "pem private key header",
-			body:  "-----BEGIN RSA PRIVATE KEY-----\nMIIBOwIBAAJBAK...\n-----END RSA PRIVATE KEY-----\n",
+			body:  pemHeader + "\nMIIBOwIBAAJBAK...\n-----END RSA PRIVATE KEY-----\n",
 			label: SecretPEMPrivateKey,
 			found: true,
 		},
@@ -97,6 +100,30 @@ func TestFindKnownSecret(t *testing.T) {
 				t.Fatalf("FindKnownSecret(%q) label = %q on a miss, want \"\"", c.body, label)
 			}
 		})
+	}
+}
+
+// TestARealKeyIDBesideADocumentationOne: one character between the two
+// ids ends the first and begins the second, and hides neither.
+func TestARealKeyIDBesideADocumentationOne(t *testing.T) {
+	for _, sep := range []string{" ", ",", `"`, "\n"} {
+		for name, ids := range map[string][]string{
+			"documentation first":   {docKeyID, madeUpKeyID},
+			"real first":            {madeUpKeyID, docKeyID},
+			"after several of them": {docKeyID, docKeyID, madeUpKeyID},
+		} {
+			body := "ids=" + strings.Join(ids, sep) + "\n"
+			label, match, ok := FindKnownSecretMatch([]byte(body))
+			if !ok || label != SecretAWSAccessKeyID || string(match) != madeUpKeyID {
+				t.Errorf("%s, split by %q: got %q %q %v, want the real-shaped id", name, sep, label, match, ok)
+			}
+		}
+		for _, end := range []string{"", "\n"} {
+			body := "ids=" + docKeyID + sep + docKeyID + end
+			if label, ok := FindKnownSecret([]byte(body)); ok {
+				t.Errorf("two documentation ids split by %q, ending %q: refused as %q", sep, end, label)
+			}
+		}
 	}
 }
 
