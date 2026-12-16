@@ -47,8 +47,11 @@ var knownSecretShapes = []struct {
 	// body's very first bytes is not seen. Its end may be the input's end
 	// (`AWS_ACCESS_KEY_ID=AKIA…` as a file's last line): a window's edge
 	// reads as a false key only where a base64 run starts exactly twenty
-	// bytes before it.
-	{SecretAWSAccessKeyID, regexp.MustCompile(`[^A-Za-z0-9+/](?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}(?:[^A-Za-z0-9]|$)`)},
+	// bytes before it. A model request is scanned as the JSON it is sent
+	// as, where the line break before a key reads `\n`: an escape ends a
+	// run too, though its last character is a letter or a digit (base64
+	// holds no backslash).
+	{SecretAWSAccessKeyID, regexp.MustCompile(`(?:[^A-Za-z0-9+/]|\\(?:[bfnrt]|u[0-9A-Fa-f]{4}))((?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16})(?:[^A-Za-z0-9]|$)`)},
 	{SecretGitHubToken, regexp.MustCompile(`gh[opsur]_[0-9A-Za-z]{36,}`)},
 	{SecretPEMPrivateKey, regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)},
 }
@@ -90,16 +93,19 @@ func FindKnownSecretMatch(b []byte) (label string, match []byte, ok bool) {
 // passed them. Go's regexp has no lookahead, so each match is read for
 // its id.
 func awsKeyIDMatch(re *regexp.Regexp, b []byte) ([]byte, bool) {
-	for _, m := range re.FindAllIndex(b, -1) {
-		// the match carries the character before the id and, unless
-		// the input ended, the one after it
-		id := b[m[0]+1 : m[1]]
-		if len(id) > 20 {
-			id = id[:20]
+	// not FindAll: a match takes in the character after the id, and that
+	// character may be the one before the next id ("doc id, real id"
+	// split by a single space), which FindAll would then step over
+	for at := 0; at < len(b); {
+		m := re.FindSubmatchIndex(b[at:])
+		if m == nil {
+			break
 		}
+		id := b[at+m[2] : at+m[3]] // the group: the id without what is around it
 		if !strings.HasSuffix(string(id), "EXAMPLE") {
 			return id, true
 		}
+		at += m[3]
 	}
 	return nil, false
 }
