@@ -776,3 +776,28 @@ the id, and exactly one `dlp` report is filed. `TestSourceOf` covers each
 source shape. `TestSecretSeen`'s model case now expects the session
 stopped with a `secret_seen` error and no exposure.
 `TestTaintAndSecretScan`'s MCP case is unchanged and still finishes.
+
+## Amendment: the AWS key id shape also fires after a colour code or an encoded character
+
+The 2026-12-16 fix for a line break ended a run on an escape, but a
+terminal's own colour and erase codes (`grep --color`'s own
+`\x1b[01;31m\x1b[K`) and a URL-encoded or JS-escaped byte (`%3D`, `\x3d`,
+`\v`, `\0`) end in a letter or digit the same way an escape does, and a
+real id sits directly after one of those just as often as after a line
+break.
+
+- **A CSI sequence and an encoded byte each end a run too.**
+  `egress.FindKnownSecret`'s AWS pattern now also treats a terminal CSI
+  sequence (the raw escape byte, or JSON's own `\u001b`, through `[`,
+  its parameters and the final letter) and a `%`- or `\x`-encoded byte,
+  or `\v`/`\0`, as ending a base64 run before the id, the same way the
+  `\n`/`\t`/` ` escapes already did. A documentation id after one of
+  these still passes, unchanged by this amendment: it is filtered by its
+  own `EXAMPLE` suffix, not by what came before it.
+- **Tests cover both prefix families.**
+  `TestARealKeyIDIsFoundAfterATerminalColourCode` and
+  `TestARealKeyIDIsFoundAfterAnEncodedCharacter` check a real id after
+  each prefix in raw text, as JSON, as JSON inside JSON and streamed a
+  byte at a time;
+  `TestDocumentationKeyIDsPassAfterAColourCodeOrAnEncodedCharacter`
+  checks the documentation id is never flagged after either family.

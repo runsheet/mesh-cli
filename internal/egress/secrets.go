@@ -50,8 +50,14 @@ var knownSecretShapes = []struct {
 	// bytes before it. A model request is scanned as the JSON it is sent
 	// as, where the line break before a key reads `\n`: an escape ends a
 	// run too, though its last character is a letter or a digit (base64
-	// holds no backslash).
-	{SecretAWSAccessKeyID, regexp.MustCompile(`(?:[^A-Za-z0-9+/]|\\(?:[bfnrt]|u[0-9A-Fa-f]{4}))((?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16})(?:[^A-Za-z0-9]|$)`)},
+	// holds no backslash). A terminal's own colour and erase codes
+	// (`grep --color`'s `\x1b[01;31m\x1b[K`) and a URL-encoded or
+	// JS-escaped byte (`%3D`, `\x3d`, `\v`, `\0`) end in a letter or digit
+	// the same way, and tool output carries a real id straight after one
+	// of them just as often as after a line break; each ends a run too.
+	// JSON turns the raw escape byte itself into `\u001b`, never the
+	// bytes around it, so the CSI branch below reads either form.
+	{SecretAWSAccessKeyID, regexp.MustCompile(`(?:[^A-Za-z0-9+/]|\\(?:[bfnrtv0]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4})|%[0-9A-Fa-f]{2}|(?:\x1b|\\u001[bB])\[[0-9;]*[A-Za-z])((?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16})(?:[^A-Za-z0-9]|$)`)},
 	{SecretGitHubToken, regexp.MustCompile(`gh[opsur]_[0-9A-Za-z]{36,}`)},
 	{SecretPEMPrivateKey, regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)},
 }

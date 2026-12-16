@@ -61,6 +61,67 @@ func TestDocumentationKeyIDsAlonePassWhateverIsBetweenThem(t *testing.T) {
 	}
 }
 
+// colourPrefixes: an ANSI escape sequence a key id can sit directly
+// after — an SGR colour code, a reset code, and grep --color's own
+// chained SGR-then-erase pair.
+var colourPrefixes = []string{
+	"\x1b[01;31m",
+	"\x1b[0m",
+	"\x1b[01;31m\x1b[K",
+}
+
+// encodedPrefixes: a URL-encoded or JS-escaped byte a key id can sit
+// directly after.
+var encodedPrefixes = []string{"%3D", "%20", "\\x3d", "\\v", "\\0"}
+
+// checkAdjacent checks that a real key id placed directly after each of
+// prefixes is found in raw text, as JSON, as JSON inside JSON and
+// streamed a byte at a time, with the matched bytes equal to
+// madeUpKeyID exactly.
+func checkAdjacent(t *testing.T, prefixes []string) {
+	t.Helper()
+	for _, prefix := range prefixes {
+		raw := "ids " + prefix + madeUpKeyID + " "
+		for form, body := range map[string]string{"raw": raw, "json": asJSON(t, raw), "json in json": asJSON(t, asJSON(t, raw))} {
+			label, match, ok := FindKnownSecretMatch([]byte(body))
+			if !ok || label != SecretAWSAccessKeyID || string(match) != madeUpKeyID {
+				t.Errorf("after %q, %s: got %q %q %v, want the real-shaped id", prefix, form, label, match, ok)
+			}
+			s := ScanBody(io.NopCloser(iotest.OneByteReader(strings.NewReader(body))), FindKnownSecret, func() int { return MaxKnownSecretLen }, nil)
+			if _, err := io.ReadAll(s); err == nil {
+				t.Errorf("after %q, %s: a streamed body passed", prefix, form)
+			}
+		}
+	}
+}
+
+// TestARealKeyIDIsFoundAfterATerminalColourCode: an SGR colour code, a
+// reset code, and grep --color's own chained SGR-then-erase pair all
+// end in a letter, the same way a line break's own escape does.
+func TestARealKeyIDIsFoundAfterATerminalColourCode(t *testing.T) {
+	checkAdjacent(t, colourPrefixes)
+}
+
+// TestARealKeyIDIsFoundAfterAnEncodedCharacter: a URL-encoded or
+// JS-escaped byte ends in a letter or digit the same way.
+func TestARealKeyIDIsFoundAfterAnEncodedCharacter(t *testing.T) {
+	checkAdjacent(t, encodedPrefixes)
+}
+
+// TestDocumentationKeyIDsPassAfterAColourCodeOrAnEncodedCharacter: a
+// documentation id, ending EXAMPLE, is never flagged, colour code or
+// encoded character before it or not.
+func TestDocumentationKeyIDsPassAfterAColourCodeOrAnEncodedCharacter(t *testing.T) {
+	for _, prefix := range append(append([]string{}, colourPrefixes...), encodedPrefixes...) {
+		docRaw := "ids " + prefix + docKeyID + " "
+		for form, body := range map[string]string{"raw": docRaw, "json": asJSON(t, docRaw)} {
+			if label, ok := FindKnownSecret([]byte(body)); ok {
+				t.Errorf("documentation id after %q, %s: refused as %q", prefix, form, label)
+			}
+		}
+	}
+}
+
 // TestAKeyShapeInsideARunIsNotAnID: the escapes open no way into base64.
 func TestAKeyShapeInsideARunIsNotAnID(t *testing.T) {
 	for _, before := range []string{"n", "An", "u00a0", "+", "/"} {
