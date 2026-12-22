@@ -23,7 +23,8 @@ claim/build/evaluate/plan loop against `runsheet/runsheet` — is deleted
 `Evaluator`/`Planner`/`Director` types of `internal/node`, are gone.
 `internal/gateway` and parts of `internal/node` survive only as the
 legacy job-API client a person's own `mesh mcp`/`mesh join` still uses
-(below); `runsheet/mesh-specs` is binding for that surviving path alone.
+(below). Mesh's design and decisions live in the Anythink handbook
+([`docs/products/mesh/`](https://github.com/anythinkio/handbook/blob/main/docs/products/mesh/README.md)); mesh-specs is archived.
 
 ```sh
 go vet ./... && go build ./cmd/mesh/ && go test ./...
@@ -33,7 +34,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
 ## How it is shaped
 
 - `internal/nodetools` + `internal/finishschema`: how a v1 session's
-  result reaches the node (ADR-044, mesh-specs "Node API", superseding
+  result reaches the node (ADR-044, the archived mesh-specs "Node API", superseding
   ADR-041's `internal/jobresult` and `jobresult.Holder`, deleted with
   the legacy Loop): `nodetools.result.go`'s `result` tool is the node's
   own, named in the job kind's `node_tools`, rather than a product's —
@@ -434,7 +435,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
     socket directory (`stopSocketName`/`messageSocketName`, one byte,
     beside the sessionproxy's own), named in the session's `--settings`.
     The Stop hook (`StopHookCommand`, `stopGate`) is finish enforcement
-    (projectmesh-io/api ADR 001 amendment, mesh-specs gap 1): claude
+    (projectmesh-io/api ADR 001 amendment, archived mesh-specs gap 1): claude
     runs it every time the session would end its turn, and while the
     kind's finish tool has not answered, the gate refuses — naming the
     tool still owed — for `DefaultStopRefusals` refusals, after which it
@@ -555,7 +556,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o mesh-linux ./cmd/mesh   # the 
 - No third-party integrations in this repo (see CONTRIBUTING.md): no
   Discord, no email, no API keys. A v1 lease's job never holds a bare
   credential of its own: the relay injects what its job offer carried
-  (mesh-specs gap 28; ADR-046, `internal/nodev1/inject.go`). Each
+  (archived mesh-specs gap 28; Mesh decision 0002 in the handbook; ADR-046, `internal/nodev1/inject.go`). Each
   Latchkey secret ref in the offer's `access.secrets` and each scoped
   connection in `access.mint` is asked of Latchkey on the lease's own
   session token (`POST <Latchkey>/v1/credentials/for-job`, DPoP-proofed)

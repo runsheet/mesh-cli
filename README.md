@@ -1,7 +1,7 @@
 # Mesh CLI - Go Implementation
 
 The operator tool for Mesh: this machine becomes a **node** of the runsheet
-platform (`mesh-specs/specs/adr-002-control-plane-on-runsheet`), and goals
+platform ([archived mesh-specs ADR 002](https://github.com/projectmesh-io/mesh-specs/blob/996e8ec/specs/adr-002-control-plane-on-runsheet.md)), and goals
 are set and watched from the same token. The node speaks to the platform's
 gateway (`https://api.runsheet.dev/graphql`) as the machine credential
 Latchkey issued it — or, until the estate has moved over, as the person
@@ -833,7 +833,7 @@ left as it is).
 ### Sandbox
 
 With `mesh node run --actors --sandbox`, every lease's session runs in
-its own rootless **Podman** pod (mesh-specs ADR 007; `internal/sandbox/`),
+its own rootless **Podman** pod ([Mesh decision 0002](https://github.com/anythinkio/handbook/blob/main/docs/products/mesh/decisions/0002-isolation-and-credential-relay.md); `internal/sandbox/`),
 created when the session starts and removed when it ends, with its
 repository's and its brief's services beside it in the pod (see
 [Services](#services)). A Codex session runs in its pod too, from the
@@ -1031,7 +1031,7 @@ podman build -t ghcr.io/runsheet/mesh-node:dev -f images/node/Containerfile imag
 
 ## Services
 
-A sandboxed session (mesh-specs ADR 007) gets the services its
+A sandboxed session ([Mesh decision 0002](https://github.com/anythinkio/handbook/blob/main/docs/products/mesh/decisions/0002-isolation-and-credential-relay.md)) gets the services its
 repository declares as sidecars in its pod, reachable on `127.0.0.1` at
 their usual ports and removed with the session.
 `sandbox.Resolve(repoDir, allowed)` (`internal/sandbox/services.go`)
